@@ -12,7 +12,9 @@ export default function NewMatchPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [teamAId, setTeamAId] = useState('');
   const [teamBId, setTeamBId] = useState('');
-  const [totalOvers, setTotalOvers] = useState(20);
+  const [battingFirst, setBattingFirst] = useState<'A' | 'B'>('A');
+  const [totalOvers, setTotalOvers] = useState(10);
+  const [maxWickets, setMaxWickets] = useState(10);
   const [venue, setVenue] = useState('Campus Ground');
   const [matchDate, setMatchDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -38,30 +40,46 @@ export default function NewMatchPage() {
       setErrorMsg('Please select two distinct teams.');
       return;
     }
+    if (totalOvers < 1 || totalOvers > 50) {
+      setErrorMsg('Total overs must be between 1 and 50.');
+      return;
+    }
+    if (maxWickets < 1 || maxWickets > 15) {
+      setErrorMsg('Max wickets must be between 1 and 15.');
+      return;
+    }
 
     setSubmitting(true);
     setErrorMsg(null);
 
-    const { data: newMatch, error } = await supabase
-      .from('matches')
-      .insert([
-        {
-          team_a_id: teamAId,
-          team_b_id: teamBId,
-          total_overs: totalOvers,
-          venue: venue.trim(),
-          match_date: matchDate ? new Date(matchDate).toISOString() : new Date().toISOString(),
-          status: 'upcoming',
-        },
-      ])
-      .select()
-      .single();
+    const firstTeamId = battingFirst === 'A' ? teamAId : teamBId;
+    const secondTeamId = battingFirst === 'A' ? teamBId : teamAId;
+
+    const payload: Record<string, unknown> = {
+      team_a_id: firstTeamId,
+      team_b_id: secondTeamId,
+      total_overs: totalOvers,
+      max_wickets: maxWickets,
+      venue: venue.trim(),
+      match_date: matchDate ? new Date(matchDate).toISOString() : new Date().toISOString(),
+      status: 'upcoming',
+      current_innings: 1,
+    };
+
+    let { error } = await supabase.from('matches').insert([payload]).select().single();
+
+    // Graceful fallback if max_wickets column hasn't been added via SQL yet
+    if (error && error.message.toLowerCase().includes('max_wickets')) {
+      const { max_wickets: _, ...fallbackPayload } = payload;
+      const retry = await supabase.from('matches').insert([fallbackPayload]).select().single();
+      error = retry.error;
+    }
 
     if (error) {
       setErrorMsg(error.message);
       setSubmitting(false);
     } else {
-      router.push(`/matches`);
+      router.push('/matches');
     }
   };
 
@@ -69,23 +87,25 @@ export default function NewMatchPage() {
     <div className="max-w-xl mx-auto space-y-6">
       <Link
         href="/matches"
-        className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-white"
+        className="inline-flex items-center gap-2 text-sm font-semibold text-blue-700 hover:text-blue-900"
       >
         <ArrowLeft className="w-4 h-4" />
         Back to Matches
       </Link>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
+      <div className="bg-white border border-blue-100 rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm">
         <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-2">
-            <PlayCircle className="w-6 h-6 text-emerald-400" />
+          <h1 className="text-2xl font-extrabold text-blue-950 flex items-center gap-2">
+            <PlayCircle className="w-6 h-6 text-blue-600" />
             Schedule Cricket Match
           </h1>
-          <p className="text-sm text-slate-400">Set fixture between two teams and match overs.</p>
+          <p className="text-sm text-slate-600">
+            Configure teams, overs limit, and max wickets per innings.
+          </p>
         </div>
 
         {errorMsg && (
-          <div className="p-3 bg-red-950/60 border border-red-800 rounded-xl text-red-400 text-sm">
+          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm font-medium">
             {errorMsg}
           </div>
         )}
@@ -93,14 +113,14 @@ export default function NewMatchPage() {
         <form onSubmit={handleSubmit} className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
-                Team A (Home) *
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
+                Team A *
               </label>
               <select
                 required
                 value={teamAId}
                 onChange={(e) => setTeamAId(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600"
               >
                 {teams.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -111,14 +131,14 @@ export default function NewMatchPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
-                Team B (Away) *
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
+                Team B *
               </label>
               <select
                 required
                 value={teamBId}
                 onChange={(e) => setTeamBId(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600"
               >
                 {teams.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -129,59 +149,139 @@ export default function NewMatchPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
-                Overs per Innings
-              </label>
-              <select
-                value={totalOvers}
-                onChange={(e) => setTotalOvers(parseInt(e.target.value))}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+          {/* Who Bats First */}
+          <div>
+            <label className="block text-sm font-semibold text-blue-950 mb-2">
+              Batting First (1st Innings)
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setBattingFirst('A')}
+                className={`py-2.5 px-4 rounded-xl text-sm font-bold border transition ${
+                  battingFirst === 'A'
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
+                }`}
               >
-                <option value={10}>T10 (10 Overs)</option>
-                <option value={15}>15 Overs</option>
-                <option value={20}>T20 (20 Overs)</option>
-                <option value={50}>ODI (50 Overs)</option>
-              </select>
+                {teams.find((t) => t.id === teamAId)?.name || 'Team A'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBattingFirst('B')}
+                className={`py-2.5 px-4 rounded-xl text-sm font-bold border transition ${
+                  battingFirst === 'B'
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
+                }`}
+              >
+                {teams.find((t) => t.id === teamBId)?.name || 'Team B'}
+              </button>
+            </div>
+          </div>
+
+          {/* Overs & Wickets Settings */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-blue-50/60 border border-blue-100 rounded-2xl">
+            <div>
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
+                Overs per Innings *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                required
+                value={totalOvers}
+                onChange={(e) => setTotalOvers(Math.max(1, parseInt(e.target.value) || 1))}
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2 text-blue-950 font-bold text-sm focus:outline-none focus:border-blue-600"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {[5, 6, 8, 10, 15, 20].map((ov) => (
+                  <button
+                    key={ov}
+                    type="button"
+                    onClick={() => setTotalOvers(ov)}
+                    className={`px-2 py-0.5 rounded-lg text-xs font-bold transition ${
+                      totalOvers === ov
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white text-blue-700 border border-blue-200 hover:bg-blue-100'
+                    }`}
+                  >
+                    {ov} ov
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
+                Max Wickets (All Out) *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={15}
+                required
+                value={maxWickets}
+                onChange={(e) => setMaxWickets(Math.max(1, parseInt(e.target.value) || 1))}
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2 text-blue-950 font-bold text-sm focus:outline-none focus:border-blue-600"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {[5, 6, 7, 8, 10].map((wk) => (
+                  <button
+                    key={wk}
+                    type="button"
+                    onClick={() => setMaxWickets(wk)}
+                    className={`px-2 py-0.5 rounded-lg text-xs font-bold transition ${
+                      maxWickets === wk
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white text-blue-700 border border-blue-200 hover:bg-blue-100'
+                    }`}
+                  >
+                    {wk} wkt
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
                 Venue
               </label>
               <input
                 type="text"
                 value={venue}
                 onChange={(e) => setVenue(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
+                Match Date & Time
+              </label>
+              <input
+                type="datetime-local"
+                value={matchDate}
+                onChange={(e) => setMatchDate(e.target.value)}
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-sm font-medium text-slate-300 mb-1">
-              Match Date & Time
-            </label>
-            <input
-              type="datetime-local"
-              value={matchDate}
-              onChange={(e) => setMatchDate(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-            />
-          </div>
-
-          <div className="pt-4 border-t border-slate-800 flex justify-end gap-3">
+          <div className="pt-4 border-t border-blue-100 flex justify-end gap-3">
             <Link
               href="/matches"
-              className="px-5 py-2.5 rounded-xl text-sm font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 transition"
+              className="px-5 py-2.5 rounded-xl text-sm font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 transition"
             >
               Cancel
             </Link>
             <button
               type="submit"
               disabled={submitting || teams.length < 2}
-              className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition shadow-lg disabled:opacity-50"
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 transition shadow-sm disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
               {submitting ? 'Creating...' : 'Create Fixture'}

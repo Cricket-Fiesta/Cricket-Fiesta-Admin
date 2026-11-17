@@ -2,36 +2,34 @@ import { supabase } from './supabaseClient';
 
 const BUCKET_NAME = process.env.NEXT_PUBLIC_STORAGE_BUCKET || 'cricket-assets';
 
+export interface UploadResult {
+  url: string | null;
+  error: string | null;
+}
+
 /**
  * Uploads an image (team logo or player photo) to Supabase Storage
- * and returns the public CDN URL.
- *
- * @param file - The file object from <input type="file" />
- * @param folder - 'teams' or 'players'
- * @param entityId - ID or slug of the team/player
- * @returns Public URL string or null if failed
+ * and returns the public CDN URL or a clear error message.
  */
 export async function uploadAsset(
   file: File,
   folder: 'teams' | 'players',
   entityId: string
-): Promise<string | null> {
+): Promise<UploadResult> {
   try {
-    // Validate file type
-    const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml'];
-    if (!validTypes.includes(file.type)) {
-      throw new Error('Invalid file format. Please upload JPEG, PNG, WEBP, or SVG.');
+    // Allow all standard image formats
+    if (!file.type.startsWith('image/')) {
+      return { url: null, error: 'Invalid file format. Please select an image file.' };
     }
 
-    // Validate size (max 3MB)
-    const maxSize = 3 * 1024 * 1024;
+    // Validate size (max 10MB)
+    const maxSize = 10 * 1024 * 1024;
     if (file.size > maxSize) {
-      throw new Error('File size exceeds 3MB limit.');
+      return { url: null, error: 'File size exceeds 10MB limit.' };
     }
 
-    // Create unique filename: e.g. teams/team123_171000000.png
-    const fileExt = file.name.split('.').pop() || 'png';
-    const cleanId = entityId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const fileExt = file.name.split('.').pop()?.toLowerCase() || 'png';
+    const cleanId = entityId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'asset';
     const filePath = `${folder}/${cleanId}_${Date.now()}.${fileExt}`;
 
     const { error: uploadError } = await supabase.storage
@@ -39,21 +37,22 @@ export async function uploadAsset(
       .upload(filePath, file, {
         cacheControl: '3600',
         upsert: true,
+        contentType: file.type,
       });
 
     if (uploadError) {
       console.error('Storage upload error:', uploadError);
-      throw uploadError;
+      return { url: null, error: uploadError.message };
     }
 
-    // Retrieve the public URL
     const { data } = supabase.storage
       .from(BUCKET_NAME)
       .getPublicUrl(filePath);
 
-    return data.publicUrl;
-  } catch (error) {
-    console.error('Failed to upload image:', error);
-    return null;
+    return { url: data.publicUrl, error: null };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Unexpected upload error';
+    console.error('Failed to upload image:', err);
+    return { url: null, error: msg };
   }
 }

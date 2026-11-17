@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { RotateCcw, Award, AlertCircle } from 'lucide-react';
+import { RotateCcw, Award, AlertCircle, Lock } from 'lucide-react';
 
 interface ScoringPadProps {
   onScoreBall: (payload: {
@@ -13,13 +13,24 @@ interface ScoringPadProps {
   }) => void;
   onUndo: () => void;
   isSubmitting?: boolean;
+  lockedReason?: string | null;
+  canUndo?: boolean;
 }
 
-export default function ScoringPad({ onScoreBall, onUndo, isSubmitting }: ScoringPadProps) {
+export default function ScoringPad({
+  onScoreBall,
+  onUndo,
+  isSubmitting,
+  lockedReason,
+  canUndo = true,
+}: ScoringPadProps) {
   const [showWicketModal, setShowWicketModal] = useState(false);
   const [wicketType, setWicketType] = useState('Caught');
 
+  const isDisabled = Boolean(isSubmitting || lockedReason);
+
   const handleRuns = (runs: number) => {
+    if (isDisabled) return;
     onScoreBall({
       batterRuns: runs,
       extraRuns: 0,
@@ -29,6 +40,7 @@ export default function ScoringPad({ onScoreBall, onUndo, isSubmitting }: Scorin
   };
 
   const handleExtra = (type: 'wide' | 'no_ball' | 'bye' | 'leg_bye', runs: number = 1) => {
+    if (isDisabled) return;
     onScoreBall({
       batterRuns: 0,
       extraRuns: runs,
@@ -38,6 +50,7 @@ export default function ScoringPad({ onScoreBall, onUndo, isSubmitting }: Scorin
   };
 
   const confirmWicket = () => {
+    if (isDisabled) return;
     onScoreBall({
       batterRuns: 0,
       extraRuns: 0,
@@ -49,39 +62,48 @@ export default function ScoringPad({ onScoreBall, onUndo, isSubmitting }: Scorin
   };
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
-      <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 className="font-semibold text-white flex items-center gap-2">
-          <Award className="w-5 h-5 text-emerald-400" />
+    <div className="bg-white border border-blue-100 rounded-2xl p-6 shadow-sm space-y-6">
+      <div className="flex items-center justify-between border-b border-blue-100 pb-3">
+        <h3 className="font-bold text-blue-950 flex items-center gap-2">
+          <Award className="w-5 h-5 text-blue-600" />
           Scoring Control Pad
         </h3>
         <button
           type="button"
           onClick={onUndo}
-          disabled={isSubmitting}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-300 bg-amber-950/60 border border-amber-800 rounded-lg hover:bg-amber-900/60 transition disabled:opacity-50"
+          disabled={isSubmitting || !canUndo}
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition disabled:opacity-40"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           Undo Ball
         </button>
       </div>
 
+      {lockedReason && (
+        <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-sm font-semibold">
+          <Lock className="w-4 h-4 text-blue-600 flex-shrink-0" />
+          <span>{lockedReason}</span>
+        </div>
+      )}
+
       {/* Main Runs */}
-      <div>
-        <p className="text-xs text-slate-400 mb-2 font-medium">Standard Runs (Off Bat)</p>
-        <div className="grid grid-cols-6 gap-2">
+      <div className={lockedReason ? 'opacity-45 pointer-events-none select-none' : ''}>
+        <p className="text-xs text-slate-500 mb-2 font-semibold uppercase tracking-wide">
+          Standard Runs (Off Bat)
+        </p>
+        <div className="grid grid-cols-6 gap-2.5">
           {[0, 1, 2, 3, 4, 6].map((run) => (
             <button
               key={run}
               type="button"
-              disabled={isSubmitting}
+              disabled={isDisabled}
               onClick={() => handleRuns(run)}
               className={`h-16 rounded-xl font-bold text-xl flex items-center justify-center transition active:scale-95 disabled:opacity-50 ${
                 run === 4
-                  ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-900/30'
+                  ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-200'
                   : run === 6
-                  ? 'bg-purple-600 hover:bg-purple-500 text-white shadow-lg shadow-purple-900/30'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
+                  ? 'bg-blue-900 hover:bg-blue-950 text-white shadow-md shadow-blue-200'
+                  : 'bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200'
               }`}
             >
               {run}
@@ -91,44 +113,48 @@ export default function ScoringPad({ onScoreBall, onUndo, isSubmitting }: Scorin
       </div>
 
       {/* Extras and Wicket */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-2 pt-2 border-t border-slate-800">
+      <div
+        className={`grid grid-cols-2 md:grid-cols-5 gap-2.5 pt-3 border-t border-blue-100 ${
+          lockedReason ? 'opacity-45 pointer-events-none select-none' : ''
+        }`}
+      >
         <button
           type="button"
-          disabled={isSubmitting}
+          disabled={isDisabled}
           onClick={() => handleExtra('wide', 1)}
-          className="py-3 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-400 rounded-xl font-bold text-sm transition"
+          className="py-3 px-2 bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 rounded-xl font-bold text-sm transition"
         >
           Wide (1 wd)
         </button>
         <button
           type="button"
-          disabled={isSubmitting}
+          disabled={isDisabled}
           onClick={() => handleExtra('no_ball', 1)}
-          className="py-3 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-400 rounded-xl font-bold text-sm transition"
+          className="py-3 px-2 bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 rounded-xl font-bold text-sm transition"
         >
           No Ball (1 nb)
         </button>
         <button
           type="button"
-          disabled={isSubmitting}
+          disabled={isDisabled}
           onClick={() => handleExtra('leg_bye', 1)}
-          className="py-3 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-xl font-semibold text-sm transition"
+          className="py-3 px-2 bg-white hover:bg-blue-50 border border-blue-200 text-blue-800 rounded-xl font-semibold text-sm transition"
         >
           Leg Bye (1 lb)
         </button>
         <button
           type="button"
-          disabled={isSubmitting}
+          disabled={isDisabled}
           onClick={() => handleExtra('bye', 1)}
-          className="py-3 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-xl font-semibold text-sm transition"
+          className="py-3 px-2 bg-white hover:bg-blue-50 border border-blue-200 text-blue-800 rounded-xl font-semibold text-sm transition"
         >
           Bye (1 b)
         </button>
         <button
           type="button"
-          disabled={isSubmitting}
+          disabled={isDisabled}
           onClick={() => setShowWicketModal(true)}
-          className="col-span-2 md:col-span-1 py-3 px-2 bg-red-600 hover:bg-red-500 text-white rounded-xl font-bold text-sm shadow-lg shadow-red-950/50 transition flex items-center justify-center gap-1"
+          className="col-span-2 md:col-span-1 py-3 px-2 bg-blue-950 hover:bg-blue-900 text-white rounded-xl font-bold text-sm shadow-md transition flex items-center justify-center gap-1"
         >
           <AlertCircle className="w-4 h-4" />
           Wicket (OUT)
@@ -137,18 +163,20 @@ export default function ScoringPad({ onScoreBall, onUndo, isSubmitting }: Scorin
 
       {/* Wicket Confirmation Modal */}
       {showWicketModal && (
-        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-sm w-full p-6 space-y-4">
-            <h4 className="text-lg font-bold text-white flex items-center gap-2">
-              <AlertCircle className="w-5 h-5 text-red-500" />
+        <div className="fixed inset-0 bg-blue-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-blue-200 rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl">
+            <h4 className="text-lg font-bold text-blue-950 flex items-center gap-2">
+              <AlertCircle className="w-5 h-5 text-blue-700" />
               Dismissal Details
             </h4>
             <div className="space-y-2">
-              <label className="text-xs text-slate-400 font-medium">How was the batter dismissed?</label>
+              <label className="text-xs text-slate-600 font-semibold">
+                How was the batter dismissed?
+              </label>
               <select
                 value={wicketType}
                 onChange={(e) => setWicketType(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-sm text-white"
+                className="w-full bg-blue-50/50 border border-blue-200 rounded-lg p-2.5 text-sm text-blue-950 focus:outline-none focus:border-blue-600"
               >
                 <option value="Bowled">Bowled</option>
                 <option value="Caught">Caught</option>
@@ -162,14 +190,14 @@ export default function ScoringPad({ onScoreBall, onUndo, isSubmitting }: Scorin
               <button
                 type="button"
                 onClick={() => setShowWicketModal(false)}
-                className="px-4 py-2 rounded-lg text-sm bg-slate-800 text-slate-300 hover:bg-slate-700"
+                className="px-4 py-2 rounded-lg text-sm font-semibold bg-blue-50 text-blue-800 hover:bg-blue-100"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={confirmWicket}
-                className="px-4 py-2 rounded-lg text-sm font-semibold bg-red-600 text-white hover:bg-red-500"
+                className="px-4 py-2 rounded-lg text-sm font-bold bg-blue-700 text-white hover:bg-blue-800"
               >
                 Record OUT
               </button>

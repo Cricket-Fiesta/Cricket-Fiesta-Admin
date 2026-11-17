@@ -1,48 +1,63 @@
 import React from 'react';
 import Link from 'next/link';
-import { ShieldCheck, PlusCircle, Users, Trophy, PlayCircle } from 'lucide-react';
+import Image from 'next/image';
+import { ShieldCheck, PlusCircle, Users, PlayCircle } from 'lucide-react';
 
 export default function Navbar() {
   return (
-    <nav className="bg-slate-900 border-b border-slate-800 px-6 py-4 sticky top-0 z-50">
-      <div className="max-w-7xl mx-auto flex items-center justify-between">
-        <Link href="/" className="flex items-center gap-3">
-          <div className="bg-emerald-600 text-white p-2 rounded-lg font-bold">
-            <Trophy className="w-5 h-5" />
+    <nav className="bg-gradient-to-r from-blue-600 via-blue-700 to-blue-800 border-b border-blue-800 px-6 py-3.5 sticky top-0 z-50 shadow-md">
+      <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+        <Link href="/" className="flex items-center gap-2.5">
+          <div className="relative w-14 h-12 flex-shrink-0">
+            <Image
+              src="/logo.png?v=2"
+              alt="CSSA Cricket Fiesta Logo"
+              fill
+              sizes="56px"
+              unoptimized
+              className="object-contain drop-shadow-sm"
+              priority
+            />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-white tracking-wide">
-              Cricket Fiesta <span className="text-emerald-400 text-xs px-2 py-0.5 rounded bg-emerald-950 border border-emerald-800">Admin Scorer</span>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-wide leading-tight flex items-center gap-2">
+              <span className="inline-flex items-baseline">
+                <span>Cricket Fiesta</span>
+                <span className="inline-block animate-year-loop text-blue-100">&apos;27</span>
+              </span>
+              <span className="text-blue-700 text-[11px] font-bold px-2 py-0.5 rounded-full bg-white">
+                Admin
+              </span>
             </h1>
-            <p className="text-xs text-slate-400">Match Control & Scoring Console</p>
+            <p className="text-xs text-blue-100">Match Control & Scoring Console</p>
           </div>
         </Link>
 
-        <div className="flex items-center gap-4 text-sm font-medium">
+        <div className="flex items-center gap-2 sm:gap-3 text-sm font-semibold">
           <Link
             href="/matches"
-            className="flex items-center gap-1.5 text-slate-300 hover:text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 transition"
+            className="flex items-center gap-1.5 text-white/90 hover:text-white px-3 py-1.5 rounded-lg hover:bg-blue-600 transition"
           >
-            <PlayCircle className="w-4 h-4 text-emerald-400" />
+            <PlayCircle className="w-4 h-4" />
             Matches
           </Link>
           <Link
             href="/teams"
-            className="flex items-center gap-1.5 text-slate-300 hover:text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 transition"
+            className="flex items-center gap-1.5 text-white/90 hover:text-white px-3 py-1.5 rounded-lg hover:bg-blue-600 transition"
           >
-            <ShieldCheck className="w-4 h-4 text-blue-400" />
+            <ShieldCheck className="w-4 h-4" />
             Teams
           </Link>
           <Link
             href="/players"
-            className="flex items-center gap-1.5 text-slate-300 hover:text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 transition"
+            className="flex items-center gap-1.5 text-white/90 hover:text-white px-3 py-1.5 rounded-lg hover:bg-blue-600 transition"
           >
-            <Users className="w-4 h-4 text-purple-400" />
+            <Users className="w-4 h-4" />
             Players
           </Link>
           <Link
             href="/matches/new"
-            className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-1.5 rounded-lg transition"
+            className="flex items-center gap-1.5 bg-white hover:bg-blue-50 text-blue-700 px-3.5 py-1.5 rounded-lg shadow-sm transition font-bold"
           >
             <PlusCircle className="w-4 h-4" />
             New Match

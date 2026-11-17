@@ -1,0 +1,7 @@
+{
+  "/matches/page": "app/matches/page.js",
+  "/teams/page": "app/teams/page.js",
+  "/matches/new/page": "app/matches/new/page.js",
+  "/scorer/[matchId]/page": "app/scorer/[matchId]/page.js",
+  "/teams/new/page": "app/teams/new/page.js"
+}

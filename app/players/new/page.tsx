@@ -70,32 +70,31 @@ export default function NewPlayerPage() {
     <div className="max-w-2xl mx-auto space-y-6">
       <Link
         href="/players"
-        className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-white"
+        className="inline-flex items-center gap-2 text-sm font-semibold text-blue-700 hover:text-blue-900"
       >
         <ArrowLeft className="w-4 h-4" />
         Back to Players
       </Link>
 
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
+      <div className="bg-white border border-blue-100 rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm">
         <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-2">
-            <Users className="w-6 h-6 text-purple-400" />
+          <h1 className="text-2xl font-extrabold text-blue-950 flex items-center gap-2">
+            <Users className="w-6 h-6 text-blue-600" />
             Add New Cricket Player
           </h1>
-          <p className="text-sm text-slate-400">
+          <p className="text-sm text-slate-600">
             Register squad player details and upload their profile photo.
           </p>
         </div>
 
         {errorMsg && (
-          <div className="p-3 bg-red-950/60 border border-red-800 rounded-xl text-red-400 text-sm">
+          <div className="p-3 bg-blue-50 border border-blue-300 rounded-xl text-blue-900 text-sm font-medium">
             {errorMsg}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-6">
-          {/* Photo Uploader Component */}
-          <div className="p-4 bg-slate-950/50 rounded-xl border border-slate-800/80">
+          <div className="p-4 bg-blue-50/50 rounded-xl border border-blue-100">
             <ImageUploader
               label="Player Profile Photo"
               folder="players"
@@ -107,7 +106,7 @@ export default function NewPlayerPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
                 Player Full Name *
               </label>
               <input
@@ -116,19 +115,19 @@ export default function NewPlayerPage() {
                 placeholder="e.g. Dasun Shanaka"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 placeholder-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 text-sm"
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
                 Assign Team *
               </label>
               <select
                 required
                 value={teamId}
                 onChange={(e) => setTeamId(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-purple-500 text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 text-sm"
               >
                 {teams.length === 0 ? (
                   <option value="">No teams found - Add team first</option>
@@ -145,13 +144,13 @@ export default function NewPlayerPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
                 Role
               </label>
               <select
                 value={role}
                 onChange={(e) => setRole(e.target.value as any)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600"
               >
                 <option value="Batsman">Batsman</option>
                 <option value="Bowler">Bowler</option>
@@ -161,7 +160,7 @@ export default function NewPlayerPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
                 Jersey Number
               </label>
               <input
@@ -169,18 +168,18 @@ export default function NewPlayerPage() {
                 placeholder="e.g. 7"
                 value={jerseyNumber}
                 onChange={(e) => setJerseyNumber(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white placeholder-slate-500 text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 placeholder-slate-400 text-sm focus:outline-none focus:border-blue-600"
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1">
+              <label className="block text-sm font-semibold text-blue-950 mb-1">
                 Batting Style
               </label>
               <select
                 value={battingStyle}
                 onChange={(e) => setBattingStyle(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600"
               >
                 <option value="Right-hand bat">Right-hand bat</option>
                 <option value="Left-hand bat">Left-hand bat</option>
@@ -189,7 +188,7 @@ export default function NewPlayerPage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-300 mb-1">
+            <label className="block text-sm font-semibold text-blue-950 mb-1">
               Bowling Style (Optional)
             </label>
             <input
@@ -197,43 +196,43 @@ export default function NewPlayerPage() {
               placeholder="e.g. Right-arm fast-medium, Off-break"
               value={bowlingStyle}
               onChange={(e) => setBowlingStyle(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-white placeholder-slate-500 text-sm"
+              className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 placeholder-slate-400 text-sm focus:outline-none focus:border-blue-600"
             />
           </div>
 
           <div className="flex items-center gap-6 pt-2">
-            <label className="flex items-center gap-2 cursor-pointer text-sm text-slate-300">
+            <label className="flex items-center gap-2 cursor-pointer text-sm font-medium text-blue-950">
               <input
                 type="checkbox"
                 checked={isCaptain}
                 onChange={(e) => setIsCaptain(e.target.checked)}
-                className="rounded border-slate-700 text-purple-600 focus:ring-0 w-4 h-4 bg-slate-800"
+                className="rounded border-blue-300 text-blue-600 focus:ring-blue-500 w-4 h-4"
               />
               Team Captain
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-sm text-slate-300">
+            <label className="flex items-center gap-2 cursor-pointer text-sm font-medium text-blue-950">
               <input
                 type="checkbox"
                 checked={isWicketKeeper}
                 onChange={(e) => setIsWicketKeeper(e.target.checked)}
-                className="rounded border-slate-700 text-purple-600 focus:ring-0 w-4 h-4 bg-slate-800"
+                className="rounded border-blue-300 text-blue-600 focus:ring-blue-500 w-4 h-4"
               />
               Wicket Keeper
             </label>
           </div>
 
-          <div className="pt-4 border-t border-slate-800 flex justify-end gap-3">
+          <div className="pt-4 border-t border-blue-100 flex justify-end gap-3">
             <Link
               href="/players"
-              className="px-5 py-2.5 rounded-xl text-sm font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 transition"
+              className="px-5 py-2.5 rounded-xl text-sm font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 transition"
             >
               Cancel
             </Link>
             <button
               type="submit"
               disabled={submitting || teams.length === 0}
-              className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-semibold text-white bg-purple-600 hover:bg-purple-500 transition shadow-lg disabled:opacity-50"
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 transition shadow-sm disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
               {submitting ? 'Saving...' : 'Save Player'}

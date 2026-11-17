@@ -3,11 +3,32 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, PlayCircle, CheckCircle2, RotateCcw } from 'lucide-react';
+import {
+  ArrowLeft,
+  CloudRain,
+  Play,
+  Ban,
+  SlidersHorizontal,
+  Trophy,
+  ArrowRightLeft,
+  CheckCircle2,
+  PauseCircle,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
-import { Match, Team, Delivery, ScorecardSummary } from '@/types/cricket';
+import { Match, Team, ScorecardSummary } from '@/types/cricket';
 import TeamLogo from '@/components/TeamLogo';
 import ScoringPad from '@/components/ScoringPad';
+
+function oversToBalls(overs: number): number {
+  const wholeOvers = Math.floor(overs);
+  const partialBalls = Math.round((overs - wholeOvers) * 10);
+  return wholeOvers * 6 + partialBalls;
+}
+
+function ballsToOvers(balls: number): number {
+  const safeBalls = Math.max(0, balls);
+  return Number((Math.floor(safeBalls / 6) + (safeBalls % 6) / 10).toFixed(1));
+}
 
 export default function ScorerPage() {
   const params = useParams();
@@ -18,10 +39,42 @@ export default function ScorerPage() {
   const [teamB, setTeamB] = useState<Team | null>(null);
   const [scorecard, setScorecard] = useState<ScorecardSummary | null>(null);
   const [recentBalls, setRecentBalls] = useState<string[]>([]);
+  const [firstInningsSummary, setFirstInningsSummary] = useState<{
+    teamName: string;
+    runs: number;
+    wickets: number;
+    overs: number;
+  } | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
 
-  // Load match details & scorecard
+  // Modals
+  const [showPauseModal, setShowPauseModal] = useState(false);
+  const [pauseReason, setPauseReason] = useState('Rain Delay');
+
+  const [showSuspendModal, setShowSuspendModal] = useState(false);
+  const [suspendReason, setSuspendReason] = useState('Match Suspended due to Rain');
+
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [editOvers, setEditOvers] = useState(10);
+  const [editMaxWickets, setEditMaxWickets] = useState(10);
+  const [editTarget, setEditTarget] = useState<string>('');
+
+  // Safe helper to update matches table (gracefully handles optional columns)
+  const updateMatchRecord = async (updates: Record<string, unknown>) => {
+    let { error } = await supabase.from('matches').update(updates).eq('id', matchId);
+    if (error && (error.message.includes('status_note') || error.message.includes('max_wickets'))) {
+      const cleaned = { ...updates };
+      delete cleaned.status_note;
+      delete cleaned.max_wickets;
+      const retry = await supabase.from('matches').update(cleaned).eq('id', matchId);
+      error = retry.error;
+    }
+    return error;
+  };
+
   useEffect(() => {
     async function loadMatchData() {
       setLoading(true);
@@ -33,23 +86,44 @@ export default function ScorerPage() {
 
       if (matchData) {
         setMatch(matchData);
+        setEditOvers(matchData.total_overs || 20);
+        setEditMaxWickets(matchData.max_wickets || 10);
 
-        const [tA, tB, sc] = await Promise.all([
+        const [tA, tB, sc, inn1] = await Promise.all([
           supabase.from('teams').select('*').eq('id', matchData.team_a_id).single(),
           supabase.from('teams').select('*').eq('id', matchData.team_b_id).single(),
           supabase.from('scorecards').select('*').eq('match_id', matchId).maybeSingle(),
+          supabase
+            .from('innings')
+            .select('*')
+            .eq('match_id', matchId)
+            .eq('innings_number', 1)
+            .maybeSingle(),
         ]);
 
         if (tA.data) setTeamA(tA.data);
         if (tB.data) setTeamB(tB.data);
 
+        if (inn1.data) {
+          const innTeam =
+            inn1.data.batting_team_id === tA.data?.id ? tA.data : tB.data;
+          setFirstInningsSummary({
+            teamName: innTeam?.name || 'Team 1',
+            runs: inn1.data.total_runs,
+            wickets: inn1.data.total_wickets,
+            overs: Number(inn1.data.total_overs_bowled || 0),
+          });
+        }
+
         if (sc.data) {
           setScorecard(sc.data);
+          if (sc.data.target_runs) {
+            setEditTarget(String(sc.data.target_runs));
+          }
           if (sc.data.recent_balls) {
             setRecentBalls(sc.data.recent_balls.split(',').filter(Boolean));
           }
         } else {
-          // Initialize new scorecard
           const initialScore: ScorecardSummary = {
             match_id: matchId,
             current_innings: 1,
@@ -58,6 +132,7 @@ export default function ScorerPage() {
             runs: 0,
             wickets: 0,
             overs: 0.0,
+            target_runs: null,
             striker_runs: 0,
             striker_balls: 0,
             non_striker_runs: 0,
@@ -79,7 +154,35 @@ export default function ScorerPage() {
     }
   }, [matchId]);
 
-  // Scoring a ball
+  const totalOvers = match?.total_overs || 20;
+  const maxBalls = totalOvers * 6;
+  const maxWickets = match?.max_wickets || 10;
+
+  const battingTeam = scorecard?.batting_team_id === teamA?.id ? teamA : teamB;
+  const bowlingTeam = scorecard?.batting_team_id === teamA?.id ? teamB : teamA;
+
+  const currentBallsBowled = scorecard ? oversToBalls(scorecard.overs) : 0;
+  const isInnings1Complete =
+    scorecard?.current_innings === 1 &&
+    (currentBallsBowled >= maxBalls || (scorecard?.wickets ?? 0) >= maxWickets);
+
+  const isMatchPaused = match?.status === 'paused';
+  const isMatchSuspended = match?.status === 'suspended' || match?.status === 'abandoned';
+  const isMatchCompleted = match?.status === 'completed';
+
+  // Determine why scoring pad should be locked (if any)
+  let lockedReason: string | null = null;
+  if (isMatchCompleted) {
+    lockedReason = `Match Completed — ${match?.win_margin || 'Result finalized'}`;
+  } else if (isMatchSuspended) {
+    lockedReason = `Match Suspended — ${match?.status_note || 'Resume match to continue scoring'}`;
+  } else if (isMatchPaused) {
+    lockedReason = `Match Paused (${match?.status_note || 'Rain Delay'}) — Click "Resume Match" when play restarts`;
+  } else if (isInnings1Complete) {
+    lockedReason = `1st Innings Completed! Target is ${(scorecard?.runs ?? 0) + 1} runs. Click "Start 2nd Innings" below to switch teams.`;
+  }
+
+  // Record a ball + auto check Innings 1 end & Innings 2 Winner!
   const handleScoreBall = async (payload: {
     batterRuns: number;
     extraRuns: number;
@@ -87,22 +190,20 @@ export default function ScorerPage() {
     isWicket: boolean;
     wicketType?: string;
   }) => {
-    if (!scorecard || !match) return;
+    if (!scorecard || !match || lockedReason) return;
     setSubmitting(true);
+    setStatusFeedback(null);
 
     try {
       const runsAdded = payload.batterRuns + payload.extraRuns;
       const isLegalBall = payload.extraType !== 'wide' && payload.extraType !== 'no_ball';
 
-      // Calculate overs
-      let currentOvers = scorecard.overs;
-      let totalLegalBalls = Math.floor(currentOvers) * 6 + Math.round((currentOvers % 1) * 10);
-      if (isLegalBall) {
-        totalLegalBalls += 1;
-      }
-      const newOvers = Math.floor(totalLegalBalls / 6) + (totalLegalBalls % 6) / 10;
+      const prevBalls = oversToBalls(scorecard.overs);
+      const newTotalBalls = isLegalBall ? prevBalls + 1 : prevBalls;
+      const newOvers = ballsToOvers(newTotalBalls);
+      const newRuns = scorecard.runs + runsAdded;
+      const newWickets = scorecard.wickets + (payload.isWicket ? 1 : 0);
 
-      // Ball tag for recent balls
       let ballTag = runsAdded.toString();
       if (payload.isWicket) ballTag = 'W';
       else if (payload.extraType === 'wide') ballTag = `${runsAdded}wd`;
@@ -113,11 +214,21 @@ export default function ScorerPage() {
       const updatedRecent = [...recentBalls, ballTag].slice(-12);
       setRecentBalls(updatedRecent);
 
+      let newTarget = scorecard.target_runs ?? null;
+
+      // Check 1st innings completion
+      const reachedEndOfInnings = newTotalBalls >= maxBalls || newWickets >= maxWickets;
+      if (scorecard.current_innings === 1 && reachedEndOfInnings) {
+        newTarget = newRuns + 1;
+        setEditTarget(String(newTarget));
+      }
+
       const updatedScorecard: ScorecardSummary = {
         ...scorecard,
-        runs: scorecard.runs + runsAdded,
-        wickets: scorecard.wickets + (payload.isWicket ? 1 : 0),
+        runs: newRuns,
+        wickets: newWickets,
         overs: newOvers,
+        target_runs: newTarget,
         striker_runs: scorecard.striker_runs + payload.batterRuns,
         striker_balls: scorecard.striker_balls + (isLegalBall ? 1 : 0),
         recent_balls: updatedRecent.join(','),
@@ -125,13 +236,12 @@ export default function ScorerPage() {
 
       setScorecard(updatedScorecard);
 
-      // Record delivery
+      // Save ball delivery
       await supabase.from('deliveries').insert([
         {
           match_id: matchId,
-          innings_id: matchId, // placeholder or match-innings id
           over_number: Math.floor(newOvers),
-          ball_number: totalLegalBalls % 6 || 6,
+          ball_number: newTotalBalls % 6 || (newTotalBalls > 0 ? 6 : 0),
           batter_runs: payload.batterRuns,
           extra_runs: payload.extraRuns,
           extra_type: payload.extraType,
@@ -140,13 +250,109 @@ export default function ScorerPage() {
         },
       ]);
 
-      // Update or insert summary scorecard
+      // Upsert live scorecard
       await supabase.from('scorecards').upsert(updatedScorecard);
 
-      // Ensure match status is 'live'
-      if (match.status !== 'live') {
-        await supabase.from('matches').update({ status: 'live' }).eq('id', matchId);
-        setMatch((prev) => (prev ? { ...prev, status: 'live' } : null));
+      // Handle 1st innings completion summary save
+      if (scorecard.current_innings === 1 && reachedEndOfInnings) {
+        setFirstInningsSummary({
+          teamName: battingTeam?.name || 'Team 1',
+          runs: newRuns,
+          wickets: newWickets,
+          overs: newOvers,
+        });
+
+        await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 1);
+        await supabase.from('innings').insert([
+          {
+            match_id: matchId,
+            innings_number: 1,
+            batting_team_id: scorecard.batting_team_id,
+            bowling_team_id: scorecard.bowling_team_id,
+            total_runs: newRuns,
+            total_wickets: newWickets,
+            total_overs_bowled: newOvers,
+            is_completed: true,
+          },
+        ]);
+
+        const note = `Innings Break — Target ${newTarget} runs`;
+        await updateMatchRecord({ status: 'live', status_note: note });
+        setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: note } : null));
+        setStatusFeedback(
+          `1st Innings ended (${newWickets >= maxWickets ? 'All Out' : 'Overs Completed'}). Target set to ${newTarget} runs!`
+        );
+      }
+      // Handle 2nd innings auto-winner decision!
+      else if (scorecard.current_innings === 2 && scorecard.target_runs) {
+        const target = scorecard.target_runs;
+        let matchFinished = false;
+        let winnerTeamId: string | null = null;
+        let winMargin = '';
+
+        if (newRuns >= target) {
+          // Chasing team won!
+          matchFinished = true;
+          winnerTeamId = scorecard.batting_team_id;
+          const wicketsRemaining = Math.max(1, maxWickets - newWickets);
+          winMargin = `${battingTeam?.name || 'Batting Team'} won by ${wicketsRemaining} wicket${
+            wicketsRemaining === 1 ? '' : 's'
+          }`;
+        } else if (reachedEndOfInnings) {
+          // All out or overs completed before target
+          matchFinished = true;
+          if (newRuns === target - 1) {
+            winnerTeamId = null;
+            winMargin = 'Match Tied';
+          } else {
+            winnerTeamId = scorecard.bowling_team_id;
+            const runDiff = target - 1 - newRuns;
+            winMargin = `${bowlingTeam?.name || 'Bowling Team'} won by ${runDiff} run${
+              runDiff === 1 ? '' : 's'
+            }`;
+          }
+        }
+
+        if (matchFinished) {
+          await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 2);
+          await supabase.from('innings').insert([
+            {
+              match_id: matchId,
+              innings_number: 2,
+              batting_team_id: scorecard.batting_team_id,
+              bowling_team_id: scorecard.bowling_team_id,
+              total_runs: newRuns,
+              total_wickets: newWickets,
+              total_overs_bowled: newOvers,
+              is_completed: true,
+            },
+          ]);
+
+          await updateMatchRecord({
+            status: 'completed',
+            winner_team_id: winnerTeamId,
+            win_margin: winMargin,
+            status_note: null,
+          });
+          setMatch((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'completed',
+                  winner_team_id: winnerTeamId || undefined,
+                  win_margin: winMargin,
+                  status_note: null,
+                }
+              : null
+          );
+          setStatusFeedback(`Match Finished! ${winMargin}`);
+        } else if (match.status !== 'live') {
+          await updateMatchRecord({ status: 'live', status_note: null });
+          setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: null } : null));
+        }
+      } else if (match.status !== 'live') {
+        await updateMatchRecord({ status: 'live', status_note: null });
+        setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: null } : null));
       }
     } catch (err) {
       console.error('Error saving score:', err);
@@ -155,12 +361,85 @@ export default function ScorerPage() {
     }
   };
 
-  // Undo Ball
-  const handleUndo = async () => {
-    if (!recentBalls.length) return;
+  // Switch from 1st Innings to 2nd Innings
+  const handleStartSecondInnings = async () => {
+    if (!scorecard || !match) return;
     setSubmitting(true);
     try {
-      // Fetch and delete last delivery
+      const target = scorecard.target_runs || scorecard.runs + 1;
+
+      // Ensure 1st innings summary is saved
+      setFirstInningsSummary({
+        teamName: battingTeam?.name || 'Team 1',
+        runs: scorecard.runs,
+        wickets: scorecard.wickets,
+        overs: scorecard.overs,
+      });
+
+      await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 1);
+      await supabase.from('innings').insert([
+        {
+          match_id: matchId,
+          innings_number: 1,
+          batting_team_id: scorecard.batting_team_id,
+          bowling_team_id: scorecard.bowling_team_id,
+          total_runs: scorecard.runs,
+          total_wickets: scorecard.wickets,
+          total_overs_bowled: scorecard.overs,
+          is_completed: true,
+        },
+      ]);
+
+      // Swap teams & reset for 2nd Innings
+      const secondInningsCard: ScorecardSummary = {
+        ...scorecard,
+        current_innings: 2,
+        batting_team_id: scorecard.bowling_team_id,
+        bowling_team_id: scorecard.batting_team_id,
+        runs: 0,
+        wickets: 0,
+        overs: 0.0,
+        target_runs: target,
+        striker_runs: 0,
+        striker_balls: 0,
+        non_striker_runs: 0,
+        non_striker_balls: 0,
+        bowler_overs: 0.0,
+        bowler_maidens: 0,
+        bowler_runs: 0,
+        bowler_wickets: 0,
+        recent_balls: '',
+      };
+
+      setScorecard(secondInningsCard);
+      setRecentBalls([]);
+      setEditTarget(String(target));
+
+      await supabase.from('scorecards').upsert(secondInningsCard);
+      await updateMatchRecord({
+        current_innings: 2,
+        status: 'live',
+        status_note: null,
+      });
+      setMatch((prev) =>
+        prev ? { ...prev, current_innings: 2, status: 'live', status_note: null } : null
+      );
+      setStatusFeedback(
+        `2nd Innings started! ${bowlingTeam?.name || 'Team 2'} needs ${target} runs in ${totalOvers} overs.`
+      );
+    } catch (err) {
+      console.error('Error starting 2nd innings:', err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Undo last ball (properly restores overs, runs, wickets & re-opens if accidentally ended)
+  const handleUndo = async () => {
+    if (!recentBalls.length || !scorecard) return;
+    setSubmitting(true);
+    setStatusFeedback(null);
+    try {
       const { data: lastDelivery } = await supabase
         .from('deliveries')
         .select('*')
@@ -175,19 +454,45 @@ export default function ScorerPage() {
         const newRecent = recentBalls.slice(0, -1);
         setRecentBalls(newRecent);
 
-        // Adjust local score
         const totalSub = (lastDelivery.batter_runs || 0) + (lastDelivery.extra_runs || 0);
         const subWicket = lastDelivery.is_wicket ? 1 : 0;
+        const wasLegal =
+          lastDelivery.extra_type !== 'wide' && lastDelivery.extra_type !== 'no_ball';
 
-        if (scorecard) {
-          const updatedScorecard: ScorecardSummary = {
-            ...scorecard,
-            runs: Math.max(0, scorecard.runs - totalSub),
-            wickets: Math.max(0, scorecard.wickets - subWicket),
-            recent_balls: newRecent.join(','),
-          };
-          setScorecard(updatedScorecard);
-          await supabase.from('scorecards').upsert(updatedScorecard);
+        const prevBalls = oversToBalls(scorecard.overs);
+        const restoredBalls = wasLegal ? Math.max(0, prevBalls - 1) : prevBalls;
+        const restoredOvers = ballsToOvers(restoredBalls);
+
+        const updatedScorecard: ScorecardSummary = {
+          ...scorecard,
+          runs: Math.max(0, scorecard.runs - totalSub),
+          wickets: Math.max(0, scorecard.wickets - subWicket),
+          overs: restoredOvers,
+          target_runs: scorecard.current_innings === 1 ? null : scorecard.target_runs,
+          recent_balls: newRecent.join(','),
+        };
+        setScorecard(updatedScorecard);
+        await supabase.from('scorecards').upsert(updatedScorecard);
+
+        // If match was just marked completed on that ball, reopen to live
+        if (match?.status === 'completed') {
+          await updateMatchRecord({
+            status: 'live',
+            winner_team_id: null,
+            win_margin: null,
+            status_note: null,
+          });
+          setMatch((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'live',
+                  winner_team_id: undefined,
+                  win_margin: undefined,
+                  status_note: null,
+                }
+              : null
+          );
         }
       }
     } catch (err) {
@@ -197,76 +502,200 @@ export default function ScorerPage() {
     }
   };
 
+  // Pause match (Rain Delay / Break)
+  const handleConfirmPause = async () => {
+    setSubmitting(true);
+    const reason = pauseReason.trim() || 'Rain Delay';
+    await updateMatchRecord({ status: 'paused', status_note: reason });
+    setMatch((prev) => (prev ? { ...prev, status: 'paused', status_note: reason } : null));
+    setShowPauseModal(false);
+    setStatusFeedback(`Match paused: ${reason}`);
+    setSubmitting(false);
+  };
+
+  // Resume match
+  const handleResumeMatch = async () => {
+    setSubmitting(true);
+    await updateMatchRecord({ status: 'live', status_note: null });
+    setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: null } : null));
+    setStatusFeedback('Match resumed! Scoring unlocked.');
+    setSubmitting(false);
+  };
+
+  // Suspend / Abandon match
+  const handleConfirmSuspend = async () => {
+    setSubmitting(true);
+    const reason = suspendReason.trim() || 'Match Suspended due to Rain';
+    await updateMatchRecord({
+      status: 'suspended',
+      status_note: reason,
+      win_margin: reason,
+    });
+    setMatch((prev) =>
+      prev ? { ...prev, status: 'suspended', status_note: reason, win_margin: reason } : null
+    );
+    setShowSuspendModal(false);
+    setStatusFeedback(`Match suspended: ${reason}`);
+    setSubmitting(false);
+  };
+
+  // Save updated overs / max wickets / DLS target
+  const handleSaveSettings = async () => {
+    if (!match || !scorecard) return;
+    setSubmitting(true);
+    const safeOvers = Math.max(1, editOvers);
+    const safeWickets = Math.max(1, editMaxWickets);
+
+    await updateMatchRecord({
+      total_overs: safeOvers,
+      max_wickets: safeWickets,
+    });
+
+    setMatch((prev) =>
+      prev ? { ...prev, total_overs: safeOvers, max_wickets: safeWickets } : null
+    );
+
+    if (scorecard.current_innings === 2 && editTarget.trim()) {
+      const parsedTarget = parseInt(editTarget);
+      if (!isNaN(parsedTarget) && parsedTarget > 0) {
+        const updatedCard = { ...scorecard, target_runs: parsedTarget };
+        setScorecard(updatedCard);
+        await supabase.from('scorecards').upsert(updatedCard);
+      }
+    }
+
+    setShowSettingsModal(false);
+    setStatusFeedback(`Updated rules: ${safeOvers} Overs, Max ${safeWickets} Wickets.`);
+    setSubmitting(false);
+  };
+
   if (loading) {
     return <div className="text-center py-20 text-slate-500">Loading scoring console...</div>;
   }
 
-  const battingTeam = scorecard?.batting_team_id === teamA?.id ? teamA : teamB;
-  const bowlingTeam = scorecard?.batting_team_id === teamA?.id ? teamB : teamA;
+  const runsNeeded =
+    scorecard?.current_innings === 2 && scorecard.target_runs
+      ? Math.max(0, scorecard.target_runs - scorecard.runs)
+      : null;
+  const ballsRemaining = Math.max(0, maxBalls - currentBallsBowled);
+  const reqRunRate =
+    runsNeeded !== null && ballsRemaining > 0
+      ? ((runsNeeded / ballsRemaining) * 6).toFixed(2)
+      : '0.00';
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href="/matches"
-          className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-white"
+          className="inline-flex items-center gap-2 text-sm font-semibold text-blue-700 hover:text-blue-900"
         >
           <ArrowLeft className="w-4 h-4" />
           Back to Matches
         </Link>
-        <span className="text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse">
-          LIVE SCORING
-        </span>
+
+        <div className="flex items-center gap-2">
+          <span className="text-xs px-3 py-1 rounded-full font-semibold bg-white border border-blue-200 text-blue-800">
+            {totalOvers} Overs • Max {maxWickets} Wickets
+          </span>
+          <span
+            className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider ${
+              isMatchCompleted
+                ? 'bg-blue-950 text-white'
+                : isMatchSuspended
+                ? 'bg-slate-700 text-white'
+                : isMatchPaused
+                ? 'bg-blue-100 text-blue-800 border border-blue-300'
+                : 'bg-blue-600 text-white animate-pulse'
+            }`}
+          >
+            {match?.status || 'LIVE'}
+          </span>
+        </div>
       </div>
 
+      {/* Feedback Toast */}
+      {statusFeedback && (
+        <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-sm font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-blue-600 flex-shrink-0" />
+          {statusFeedback}
+        </div>
+      )}
+
       {/* Main Live Score Display */}
-      <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/40 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pb-6 border-b border-slate-800">
+      <div className="bg-gradient-to-br from-blue-800 via-blue-700 to-blue-600 rounded-3xl p-6 sm:p-8 shadow-lg text-white space-y-5">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pb-5 border-b border-blue-500/40">
           <div className="flex items-center gap-4">
             <TeamLogo
               name={battingTeam?.name || 'Batting Team'}
               shortName={battingTeam?.short_name || 'BAT'}
               logoUrl={battingTeam?.logo_url}
               size={64}
+              className="border-white"
             />
             <div>
-              <span className="text-xs text-emerald-400 font-semibold tracking-wide uppercase">
-                Batting (Innings {scorecard?.current_innings || 1})
+              <span className="text-xs text-blue-100 font-semibold tracking-wide uppercase">
+                Batting • Innings {scorecard?.current_innings || 1}
               </span>
               <h2 className="text-2xl font-extrabold text-white">{battingTeam?.name}</h2>
-              <span className="text-xs text-slate-400">vs {bowlingTeam?.name}</span>
+              <span className="text-xs text-blue-200">vs {bowlingTeam?.name}</span>
             </div>
           </div>
 
           <div className="text-center sm:text-right">
             <div className="text-5xl font-black text-white tracking-tight">
               {scorecard?.runs ?? 0}
-              <span className="text-emerald-400">/{scorecard?.wickets ?? 0}</span>
+              <span className="text-blue-200">/{scorecard?.wickets ?? 0}</span>
             </div>
-            <div className="text-sm font-semibold text-slate-400 mt-1">
-              Overs: <span className="text-white font-mono">{scorecard?.overs.toFixed(1) ?? '0.0'}</span> / {match?.total_overs || 20}
+            <div className="text-sm font-semibold text-blue-100 mt-1">
+              Overs:{' '}
+              <span className="text-white font-mono">
+                {scorecard?.overs.toFixed(1) ?? '0.0'}
+              </span>{' '}
+              / {totalOvers}
             </div>
           </div>
         </div>
 
+        {/* 2nd Innings Target Strip */}
+        {scorecard?.current_innings === 2 && scorecard.target_runs && (
+          <div className="bg-blue-900/50 border border-blue-400/30 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+            <div>
+              <span className="text-blue-200">Target: </span>
+              <strong className="text-white font-extrabold">{scorecard.target_runs}</strong>
+              {firstInningsSummary && (
+                <span className="text-blue-200 ml-2">
+                  ({firstInningsSummary.teamName}: {firstInningsSummary.runs}/
+                  {firstInningsSummary.wickets} in {firstInningsSummary.overs.toFixed(1)} ov)
+                </span>
+              )}
+            </div>
+            {!isMatchCompleted && runsNeeded !== null && (
+              <div className="font-bold text-white">
+                Need {runsNeeded} run{runsNeeded === 1 ? '' : 's'} in {ballsRemaining} ball
+                {ballsRemaining === 1 ? '' : 's'} • RRR: {reqRunRate}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Recent Balls Strip */}
-        <div className="pt-4 flex items-center justify-between gap-4">
-          <span className="text-xs text-slate-400 font-semibold uppercase">Recent Balls:</span>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-xs text-blue-100 font-semibold uppercase">Recent Balls:</span>
           <div className="flex items-center gap-1.5 overflow-x-auto py-1">
             {recentBalls.length === 0 ? (
-              <span className="text-xs text-slate-500 italic">No balls bowled in this session</span>
+              <span className="text-xs text-blue-200 italic">No balls bowled in this innings</span>
             ) : (
               recentBalls.map((b, idx) => (
                 <span
                   key={idx}
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold font-mono ${
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold font-mono flex-shrink-0 ${
                     b === 'W'
-                      ? 'bg-red-600 text-white'
-                      : b.includes('4')
-                      ? 'bg-blue-600 text-white'
-                      : b.includes('6')
-                      ? 'bg-purple-600 text-white'
-                      : 'bg-slate-800 text-slate-200 border border-slate-700'
+                      ? 'bg-blue-950 text-white border border-white/60'
+                      : b.includes('4') || b.includes('6')
+                      ? 'bg-white text-blue-700'
+                      : 'bg-blue-800/80 text-white border border-blue-400/50'
                   }`}
                 >
                   {b}
@@ -277,12 +706,348 @@ export default function ScorerPage() {
         </div>
       </div>
 
+      {/* 1st Innings Completed Banner -> Switch to 2nd Innings */}
+      {isInnings1Complete && !isMatchCompleted && !isMatchSuspended && (
+        <div className="bg-white border-2 border-blue-600 rounded-2xl p-6 shadow-md flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div>
+            <span className="text-xs font-extrabold uppercase tracking-wider text-blue-600">
+              1st Innings Auto-Completed
+            </span>
+            <h3 className="text-xl font-black text-blue-950 mt-0.5">
+              Target for {bowlingTeam?.name}: {(scorecard?.runs ?? 0) + 1} Runs
+            </h3>
+            <p className="text-sm text-slate-600 mt-1">
+              {battingTeam?.name} finished on {scorecard?.runs}/{scorecard?.wickets} in{' '}
+              {scorecard?.overs.toFixed(1)} overs. Ready to switch teams for 2nd Innings!
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleStartSecondInnings}
+            className="inline-flex items-center gap-2 px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-md transition whitespace-nowrap disabled:opacity-50"
+          >
+            <ArrowRightLeft className="w-4 h-4" />
+            Start 2nd Innings
+          </button>
+        </div>
+      )}
+
+      {/* Match Result Banner (Auto-Decided Winner) */}
+      {isMatchCompleted && (
+        <div className="bg-gradient-to-r from-blue-900 to-blue-700 text-white rounded-2xl p-6 shadow-md flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-white text-blue-700 flex items-center justify-center flex-shrink-0">
+              <Trophy className="w-6 h-6" />
+            </div>
+            <div>
+              <span className="text-xs font-bold uppercase tracking-wider text-blue-200">
+                Match Completed
+              </span>
+              <h3 className="text-xl font-black text-white">
+                {match?.win_margin || 'Match Finished'}
+              </h3>
+            </div>
+          </div>
+          <Link
+            href="/matches"
+            className="px-4 py-2 bg-white hover:bg-blue-50 text-blue-700 font-bold text-sm rounded-xl transition"
+          >
+            Back to Fixtures
+          </Link>
+        </div>
+      )}
+
+      {/* Paused / Rain Delay / Suspended Banner */}
+      {(isMatchPaused || isMatchSuspended) && (
+        <div className="bg-white border-2 border-blue-300 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center flex-shrink-0">
+              {isMatchSuspended ? <Ban className="w-5 h-5" /> : <CloudRain className="w-5 h-5" />}
+            </div>
+            <div>
+              <h4 className="font-extrabold text-blue-950">
+                {isMatchSuspended ? 'Match Suspended' : 'Match Paused'}
+              </h4>
+              <p className="text-sm text-slate-600">
+                {match?.status_note || (isMatchSuspended ? 'Play suspended' : 'Rain Delay')}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleResumeMatch}
+            className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-sm transition"
+          >
+            <Play className="w-4 h-4 fill-white" />
+            Resume Match
+          </button>
+        </div>
+      )}
+
+      {/* Match Control Bar: Pause (Rain Delay), Suspend, Adjust Overs/Wickets, Manual Switch */}
+      {!isMatchCompleted && (
+        <div className="bg-white border border-blue-100 rounded-2xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Match Controls
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {isMatchPaused || isMatchSuspended ? (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleResumeMatch}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition"
+              >
+                <Play className="w-3.5 h-3.5 fill-white" />
+                Resume Play
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setShowPauseModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition"
+              >
+                <CloudRain className="w-3.5 h-3.5 text-blue-600" />
+                Rain Delay / Pause
+              </button>
+            )}
+
+            {!isMatchSuspended && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setShowSuspendModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-blue-50 text-blue-950 border border-blue-200 transition"
+              >
+                <Ban className="w-3.5 h-3.5 text-blue-700" />
+                Suspend Match
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setShowSettingsModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 transition"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Overs / Wickets
+            </button>
+
+            {scorecard?.current_innings === 1 && !isInnings1Complete && !isMatchSuspended && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleStartSecondInnings}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 transition"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                End 1st Innings
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Interactive Scoring Keypad */}
       <ScoringPad
         onScoreBall={handleScoreBall}
         onUndo={handleUndo}
         isSubmitting={submitting}
+        lockedReason={lockedReason}
+        canUndo={recentBalls.length > 0 && !isMatchPaused && !isMatchSuspended}
       />
+
+      {/* Pause / Rain Delay Modal */}
+      {showPauseModal && (
+        <div className="fixed inset-0 bg-blue-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-blue-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h4 className="text-lg font-extrabold text-blue-950 flex items-center gap-2">
+              <PauseCircle className="w-5 h-5 text-blue-600" />
+              Pause Match (Rain / Delay)
+            </h4>
+            <p className="text-xs text-slate-600">
+              Select a reason. Audience phones will immediately show this delay notice.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {['Rain Delay', 'Bad Light', 'Wet Outfield', 'Drinks Break', 'Innings Break'].map(
+                (preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPauseReason(preset)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                      pauseReason === preset
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                )
+              )}
+            </div>
+            <input
+              type="text"
+              value={pauseReason}
+              onChange={(e) => setPauseReason(e.target.value)}
+              placeholder="Custom delay reason..."
+              className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2.5 text-sm text-blue-950 focus:outline-none focus:border-blue-600"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowPauseModal(false)}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-50 text-blue-800 hover:bg-blue-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPause}
+                className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-600 text-white hover:bg-blue-700"
+              >
+                Pause Match
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Suspend / Abandon Modal */}
+      {showSuspendModal && (
+        <div className="fixed inset-0 bg-blue-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-blue-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h4 className="text-lg font-extrabold text-blue-950 flex items-center gap-2">
+              <Ban className="w-5 h-5 text-blue-800" />
+              Suspend / Abandon Match
+            </h4>
+            <p className="text-xs text-slate-600">
+              Use this if the match cannot continue (e.g. heavy rain). You can still resume later if needed.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {[
+                'Match Suspended due to Rain',
+                'Match Abandoned — No Result',
+                'Ground Unfit for Play',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setSuspendReason(preset)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                    suspendReason === preset
+                      ? 'bg-blue-950 text-white border-blue-950'
+                      : 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={suspendReason}
+              onChange={(e) => setSuspendReason(e.target.value)}
+              placeholder="Suspension reason..."
+              className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2.5 text-sm text-blue-950 focus:outline-none focus:border-blue-600"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowSuspendModal(false)}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-50 text-blue-800 hover:bg-blue-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSuspend}
+                className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-950 text-white hover:bg-blue-900"
+              >
+                Confirm Suspend
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Match Settings Modal (Overs / Wickets / Rain-Shortened Target) */}
+      {showSettingsModal && (
+        <div className="fixed inset-0 bg-blue-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-blue-200 rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl">
+            <h4 className="text-lg font-extrabold text-blue-950 flex items-center gap-2">
+              <SlidersHorizontal className="w-5 h-5 text-blue-600" />
+              Adjust Match Limits
+            </h4>
+            <p className="text-xs text-slate-600">
+              Adjust overs, max wickets, or rain-revised target (DLS) anytime.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Total Overs per Innings
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={editOvers}
+                  onChange={(e) => setEditOvers(Math.max(1, parseInt(e.target.value) || 1))}
+                  className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2 text-sm font-bold text-blue-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Max Wickets (All Out)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  value={editMaxWickets}
+                  onChange={(e) => setEditMaxWickets(Math.max(1, parseInt(e.target.value) || 1))}
+                  className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2 text-sm font-bold text-blue-950"
+                />
+              </div>
+              {scorecard?.current_innings === 2 && (
+                <div>
+                  <label className="block text-xs font-semibold text-blue-950 mb-1">
+                    Revised Target Runs (Optional)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editTarget}
+                    onChange={(e) => setEditTarget(e.target.value)}
+                    className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2 text-sm font-bold text-blue-950"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-50 text-blue-800 hover:bg-blue-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveSettings}
+                className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-600 text-white hover:bg-blue-700"
+              >
+                Save Rules
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

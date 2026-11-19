@@ -1,7 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { ShieldCheck, PlusCircle, Users, PlayCircle } from 'lucide-react';
+import { ShieldCheck, PlusCircle, Users, PlayCircle, Table } from 'lucide-react';
 
 export default function Navbar() {
   return (
@@ -54,6 +54,13 @@ export default function Navbar() {
           >
             <Users className="w-4 h-4" />
             Players
+          </Link>
+          <Link
+            href="/points-table"
+            className="flex items-center gap-1.5 text-white/90 hover:text-white px-3 py-1.5 rounded-lg hover:bg-blue-600 transition"
+          >
+            <Table className="w-4 h-4" />
+            Points Table
           </Link>
           <Link
             href="/matches/new"

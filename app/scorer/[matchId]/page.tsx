@@ -13,6 +13,7 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   PauseCircle,
+  Coins,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { Match, Team, ScorecardSummary } from '@/types/cricket';
@@ -62,6 +63,35 @@ export default function ScorerPage() {
   const [editMaxWickets, setEditMaxWickets] = useState(10);
   const [editTarget, setEditTarget] = useState<string>('');
 
+  // Toss State
+  const [tossWinnerId, setTossWinnerId] = useState<string>('');
+  const [tossDecision, setTossDecision] = useState<'bat' | 'bowl' | ''>('');
+
+  // Helpers to resolve teams based on toss
+  const getTossWinnerTeam = () => {
+    if (!tossWinnerId) return null;
+    return tossWinnerId === teamA?.id ? teamA : teamB;
+  };
+
+  const getTossLoserTeam = () => {
+    if (!tossWinnerId) return null;
+    return tossWinnerId === teamA?.id ? teamB : teamA;
+  };
+
+  const getBattingFirstTeam = () => {
+    if (!tossWinnerId || !tossDecision) return null;
+    const winner = getTossWinnerTeam();
+    const loser = getTossLoserTeam();
+    return tossDecision === 'bat' ? winner : loser;
+  };
+
+  const getBowlingFirstTeam = () => {
+    if (!tossWinnerId || !tossDecision) return null;
+    const winner = getTossWinnerTeam();
+    const loser = getTossLoserTeam();
+    return tossDecision === 'bat' ? loser : winner;
+  };
+
   // Safe helper to update matches table (gracefully handles optional columns)
   const updateMatchRecord = async (updates: Record<string, unknown>) => {
     let { error } = await supabase.from('matches').update(updates).eq('id', matchId);
@@ -88,6 +118,12 @@ export default function ScorerPage() {
         setMatch(matchData);
         setEditOvers(matchData.total_overs || 20);
         setEditMaxWickets(matchData.max_wickets || 10);
+        if (matchData.toss_won_by) {
+          setTossWinnerId(matchData.toss_won_by);
+        }
+        if (matchData.elected_to) {
+          setTossDecision(matchData.elected_to as 'bat' | 'bowl');
+        }
 
         const [tA, tB, sc, inn1] = await Promise.all([
           supabase.from('teams').select('*').eq('id', matchData.team_a_id).single(),
@@ -502,6 +538,73 @@ export default function ScorerPage() {
     }
   };
 
+  // Confirm Toss & Start Match
+  const handleConfirmTossAndStart = async () => {
+    if (!tossWinnerId || !tossDecision) {
+      alert('Please select who won the toss and whether they elected to Bat or Bowl.');
+      return;
+    }
+    const firstBatting = getBattingFirstTeam();
+    const firstBowling = getBowlingFirstTeam();
+    if (!firstBatting || !firstBowling) return;
+
+    setSubmitting(true);
+    try {
+      await updateMatchRecord({
+        status: 'live',
+        toss_won_by: tossWinnerId,
+        elected_to: tossDecision,
+        current_innings: 1,
+        status_note: null,
+      });
+
+      const initialScore: ScorecardSummary = {
+        match_id: matchId,
+        current_innings: 1,
+        batting_team_id: firstBatting.id,
+        bowling_team_id: firstBowling.id,
+        runs: 0,
+        wickets: 0,
+        overs: 0.0,
+        target_runs: null,
+        striker_runs: 0,
+        striker_balls: 0,
+        non_striker_runs: 0,
+        non_striker_balls: 0,
+        bowler_overs: 0.0,
+        bowler_maidens: 0,
+        bowler_runs: 0,
+        bowler_wickets: 0,
+        recent_balls: '',
+      };
+
+      await supabase.from('scorecards').upsert(initialScore);
+
+      setScorecard(initialScore);
+      setMatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'live',
+              toss_won_by: tossWinnerId,
+              elected_to: tossDecision,
+              current_innings: 1,
+              status_note: null,
+            }
+          : null
+      );
+
+      setStatusFeedback(
+        `Match is now LIVE! ${getTossWinnerTeam()?.name} won toss and elected to ${tossDecision}.`
+      );
+    } catch (err) {
+      console.error('Error starting match with toss:', err);
+      alert('Failed to start match. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   // Pause match (Rain Delay / Break)
   const handleConfirmPause = async () => {
     setSubmitting(true);
@@ -569,6 +672,19 @@ export default function ScorerPage() {
     setSubmitting(false);
   };
 
+  // Group recent balls into chronological overs
+  const scorerOverGroups = React.useMemo(() => {
+    if (!recentBalls || recentBalls.length === 0) return [];
+    const groups: { overNumber: number; balls: string[] }[] = [];
+    for (let i = 0; i < recentBalls.length; i += 6) {
+      groups.push({
+        overNumber: Math.floor(i / 6) + 1,
+        balls: recentBalls.slice(i, i + 6),
+      });
+    }
+    return groups;
+  }, [recentBalls]);
+
   if (loading) {
     return <div className="text-center py-20 text-slate-500">Loading scoring console...</div>;
   }
@@ -596,8 +712,8 @@ export default function ScorerPage() {
         </Link>
 
         <div className="flex items-center gap-2">
-          <span className="text-xs px-3 py-1 rounded-full font-semibold bg-white border border-blue-200 text-blue-800">
-            {totalOvers} Overs • Max {maxWickets} Wickets
+          <span className="text-xs px-3 py-1 rounded-full font-bold bg-white border border-blue-200 text-blue-900">
+            {match?.match_number ? `Match #${match.match_number} • ` : ''}{totalOvers} Overs • Max {maxWickets} Wickets
           </span>
           <span
             className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider ${
@@ -623,25 +739,173 @@ export default function ScorerPage() {
         </div>
       )}
 
-      {/* Main Live Score Display */}
-      <div className="bg-gradient-to-br from-blue-800 via-blue-700 to-blue-600 rounded-3xl p-6 sm:p-8 shadow-lg text-white space-y-5">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pb-5 border-b border-blue-500/40">
-          <div className="flex items-center gap-4">
-            <TeamLogo
-              name={battingTeam?.name || 'Batting Team'}
-              shortName={battingTeam?.short_name || 'BAT'}
-              logoUrl={battingTeam?.logo_url}
-              size={64}
-              className="border-white"
-            />
+      {/* MANDATORY Toss Screen before starting match */}
+      {match?.status === 'upcoming' ? (
+        <div className="bg-white border-2 border-blue-200 rounded-3xl p-6 sm:p-10 shadow-lg space-y-6">
+          <div className="text-center space-y-2 border-b border-blue-100 pb-5">
+            <span className="text-xs font-black text-blue-700 bg-blue-50 border border-blue-200 px-3.5 py-1.5 rounded-full uppercase tracking-wider inline-flex items-center gap-1.5 shadow-sm">
+              <Coins className="w-3.5 h-3.5 text-blue-600" />
+              Pre-Match Toss Setup
+            </span>
+            <h2 className="text-2xl sm:text-3xl font-black text-blue-950">
+              Match #{match.match_number ?? 1} • Who Won the Toss?
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 max-w-lg mx-auto">
+              Match cannot be started until the coin toss winner and their batting or bowling decision are selected.
+            </p>
+          </div>
+
+          <div className="space-y-6 max-w-xl mx-auto">
+            {/* Step 1: Select Toss Winner */}
             <div>
-              <span className="text-xs text-blue-100 font-semibold tracking-wide uppercase">
-                Batting • Innings {scorecard?.current_innings || 1}
-              </span>
-              <h2 className="text-2xl font-extrabold text-white">{battingTeam?.name}</h2>
-              <span className="text-xs text-blue-200">vs {bowlingTeam?.name}</span>
+              <label className="block text-xs font-extrabold uppercase tracking-wider text-blue-950 mb-2.5">
+                Step 1: Who won the toss? *
+              </label>
+              <div className="grid grid-cols-2 gap-3.5">
+                {/* Team A Button */}
+                <button
+                  type="button"
+                  onClick={() => setTossWinnerId(teamA?.id || '')}
+                  className={`p-4 rounded-2xl border-2 transition flex flex-col items-center gap-2.5 text-center ${
+                    tossWinnerId === teamA?.id
+                      ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-300 shadow-md'
+                      : 'border-slate-200 bg-white hover:border-blue-300'
+                  }`}
+                >
+                  <TeamLogo
+                    name={teamA?.name || 'Team A'}
+                    shortName={teamA?.short_name || 'A'}
+                    logoUrl={teamA?.logo_url}
+                    size={52}
+                  />
+                  <div>
+                    <h4 className="font-extrabold text-blue-950 text-sm sm:text-base">{teamA?.name}</h4>
+                    <span className="text-xs text-blue-600 font-mono font-semibold">
+                      {teamA?.short_name}
+                    </span>
+                  </div>
+                </button>
+
+                {/* Team B Button */}
+                <button
+                  type="button"
+                  onClick={() => setTossWinnerId(teamB?.id || '')}
+                  className={`p-4 rounded-2xl border-2 transition flex flex-col items-center gap-2.5 text-center ${
+                    tossWinnerId === teamB?.id
+                      ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-300 shadow-md'
+                      : 'border-slate-200 bg-white hover:border-blue-300'
+                  }`}
+                >
+                  <TeamLogo
+                    name={teamB?.name || 'Team B'}
+                    shortName={teamB?.short_name || 'B'}
+                    logoUrl={teamB?.logo_url}
+                    size={52}
+                  />
+                  <div>
+                    <h4 className="font-extrabold text-blue-950 text-sm sm:text-base">{teamB?.name}</h4>
+                    <span className="text-xs text-blue-600 font-mono font-semibold">
+                      {teamB?.short_name}
+                    </span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {/* Step 2: Elected to Bat or Bowl */}
+            <div>
+              <label className="block text-xs font-extrabold uppercase tracking-wider text-blue-950 mb-2.5">
+                Step 2: Elected to (Bat or Bowl)? *
+              </label>
+              <div className="grid grid-cols-2 gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => setTossDecision('bat')}
+                  className={`py-3.5 px-4 rounded-xl border-2 transition flex items-center justify-center gap-2 font-black text-sm ${
+                    tossDecision === 'bat'
+                      ? 'border-blue-600 bg-blue-600 text-white shadow-md'
+                      : 'border-slate-200 bg-white text-blue-950 hover:border-blue-300'
+                  }`}
+                >
+                  🏏 Bat First
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTossDecision('bowl')}
+                  className={`py-3.5 px-4 rounded-xl border-2 transition flex items-center justify-center gap-2 font-black text-sm ${
+                    tossDecision === 'bowl'
+                      ? 'border-blue-600 bg-blue-600 text-white shadow-md'
+                      : 'border-slate-200 bg-white text-blue-950 hover:border-blue-300'
+                  }`}
+                >
+                  ⚾ Bowl First
+                </button>
+              </div>
+            </div>
+
+            {/* Dynamic Summary Preview */}
+            {tossWinnerId && tossDecision ? (
+              <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 text-center space-y-1.5 shadow-sm">
+                <p className="text-sm font-black text-blue-950">
+                  🪙 {getTossWinnerTeam()?.name} won the toss and elected to {tossDecision} first.
+                </p>
+                <p className="text-xs text-blue-700 font-semibold">
+                  1st Innings: <strong className="text-blue-950 font-bold">{getBattingFirstTeam()?.name}</strong> will bat • <strong className="text-blue-950 font-bold">{getBowlingFirstTeam()?.name}</strong> will bowl
+                </p>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500 font-medium">
+                ⚠️ Select both the Toss Winner and Bat/Bowl decision above to enable match start.
+              </div>
+            )}
+
+            {/* Action Button: Strictly Disabled until both chosen */}
+            <div className="pt-2">
+              <button
+                type="button"
+                disabled={!tossWinnerId || !tossDecision || submitting}
+                onClick={handleConfirmTossAndStart}
+                className="w-full py-4 px-6 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-black text-base rounded-2xl shadow-md transition flex items-center justify-center gap-2.5"
+              >
+                <Play className="w-5 h-5 fill-current" />
+                {submitting
+                  ? 'Starting Match...'
+                  : !tossWinnerId || !tossDecision
+                  ? 'Select Toss & Decision to Start Match'
+                  : 'Confirm Toss & Start Match'}
+              </button>
             </div>
           </div>
+        </div>
+      ) : (
+        <>
+          {/* Main Live Score Display */}
+          <div className="bg-gradient-to-br from-blue-800 via-blue-700 to-blue-600 rounded-3xl p-6 sm:p-8 shadow-lg text-white space-y-5">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pb-5 border-b border-blue-500/40">
+              <div className="flex items-center gap-4">
+                <TeamLogo
+                  name={battingTeam?.name || 'Batting Team'}
+                  shortName={battingTeam?.short_name || 'BAT'}
+                  logoUrl={battingTeam?.logo_url}
+                  size={64}
+                  className="border-white"
+                />
+                <div>
+                  <span className="text-xs text-blue-100 font-semibold tracking-wide uppercase">
+                    Batting • Innings {scorecard?.current_innings || 1}
+                  </span>
+                  <h2 className="text-2xl font-extrabold text-white">{battingTeam?.name}</h2>
+                  <span className="text-xs text-blue-200">vs {bowlingTeam?.name}</span>
+                  {match?.toss_won_by && match?.elected_to && (
+                    <div className="inline-flex items-center gap-1.5 bg-blue-900/60 border border-blue-400/40 px-2.5 py-0.5 rounded-full text-[11px] text-blue-100 mt-1.5 font-medium">
+                      <span>🪙</span>
+                      <span>
+                        {(match.toss_won_by === teamA?.id ? teamA?.name : teamB?.name)} won toss & elected to {match.elected_to}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
 
           <div className="text-center sm:text-right">
             <div className="text-5xl font-black text-white tracking-tight">
@@ -680,29 +944,61 @@ export default function ScorerPage() {
           </div>
         )}
 
-        {/* Recent Balls Strip */}
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-xs text-blue-100 font-semibold uppercase">Recent Balls:</span>
-          <div className="flex items-center gap-1.5 overflow-x-auto py-1">
-            {recentBalls.length === 0 ? (
-              <span className="text-xs text-blue-200 italic">No balls bowled in this innings</span>
-            ) : (
-              recentBalls.map((b, idx) => (
-                <span
-                  key={idx}
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold font-mono flex-shrink-0 ${
-                    b === 'W'
-                      ? 'bg-blue-950 text-white border border-white/60'
-                      : b.includes('4') || b.includes('6')
-                      ? 'bg-white text-blue-700'
-                      : 'bg-blue-800/80 text-white border border-blue-400/50'
-                  }`}
-                >
-                  {b}
-                </span>
-              ))
-            )}
+        {/* Recent Balls Strip (Over by Over with Divider & Horizontal Scroll) */}
+        <div className="pt-3 border-t border-blue-500/30 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-blue-100 font-extrabold uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+              <span>Recent Balls</span>
+              <span className="text-[10px] text-blue-300 font-normal lowercase">(swipe &rarr;)</span>
+            </span>
+            <span className="text-blue-200 text-xs font-semibold">
+              <strong className="text-white font-mono">{scorecard?.overs.toFixed(1) ?? '0.0'}</strong> ovs bowled
+            </span>
           </div>
+
+          {scorerOverGroups.length === 0 ? (
+            <p className="text-xs text-blue-200 italic py-1">No balls bowled in this innings yet</p>
+          ) : (
+            <div className="w-full overflow-x-auto pb-2 pt-1 no-scrollbar scroll-smooth">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-max">
+                {scorerOverGroups.map((group, gIdx) => (
+                  <React.Fragment key={group.overNumber}>
+                    {/* Over Box */}
+                    <div className="flex flex-col items-center gap-1 flex-shrink-0">
+                      <span className="text-[10px] text-blue-200 font-bold uppercase tracking-wider">
+                        Ov {group.overNumber}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {group.balls.map((b, idx) => (
+                          <span
+                            key={idx}
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold font-mono shadow-sm flex-shrink-0 ${
+                              b === 'W'
+                                ? 'bg-red-600 text-white border border-red-300 shadow-red-500/50'
+                                : b.includes('6')
+                                ? 'bg-white text-blue-900 border-2 border-white'
+                                : b.includes('4')
+                                ? 'bg-blue-500 text-white border border-blue-300'
+                                : b.includes('wd') || b.includes('nb') || b.includes('b') || b.includes('lb')
+                                ? 'bg-amber-500 text-white border border-amber-300 text-[10px]'
+                                : 'bg-blue-800/80 text-white border border-blue-400/50'
+                            }`}
+                          >
+                            {b}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Over Divider Line | between overs */}
+                    {gIdx < scorerOverGroups.length - 1 && (
+                      <div className="w-[1.5px] h-8 bg-blue-300/40 my-auto mx-1 flex-shrink-0" />
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -861,6 +1157,8 @@ export default function ScorerPage() {
         lockedReason={lockedReason}
         canUndo={recentBalls.length > 0 && !isMatchPaused && !isMatchSuspended}
       />
+        </>
+      )}
 
       {/* Pause / Rain Delay Modal */}
       {showPauseModal && (

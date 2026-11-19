@@ -12,26 +12,35 @@ export default function NewMatchPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [teamAId, setTeamAId] = useState('');
   const [teamBId, setTeamBId] = useState('');
-  const [battingFirst, setBattingFirst] = useState<'A' | 'B'>('A');
   const [totalOvers, setTotalOvers] = useState(10);
   const [maxWickets, setMaxWickets] = useState(10);
-  const [venue, setVenue] = useState('Campus Ground');
+  const [matchNumber, setMatchNumber] = useState<number>(1);
   const [matchDate, setMatchDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    async function loadTeams() {
-      const { data } = await supabase.from('teams').select('*').order('name');
-      if (data && data.length >= 2) {
-        setTeams(data);
-        setTeamAId(data[0].id);
-        setTeamBId(data[1].id);
-      } else if (data) {
-        setTeams(data);
+    async function loadInitialData() {
+      const [teamsRes, matchesRes] = await Promise.all([
+        supabase.from('teams').select('*').order('name'),
+        supabase.from('matches').select('id, match_number'),
+      ]);
+      if (teamsRes.data && teamsRes.data.length >= 2) {
+        setTeams(teamsRes.data);
+        setTeamAId(teamsRes.data[0].id);
+        setTeamBId(teamsRes.data[1].id);
+      } else if (teamsRes.data) {
+        setTeams(teamsRes.data);
+      }
+      if (matchesRes.data && matchesRes.data.length > 0) {
+        const highestNum = matchesRes.data.reduce(
+          (max, m) => Math.max(max, m.match_number || 0),
+          0
+        );
+        setMatchNumber(highestNum + 1);
       }
     }
-    loadTeams();
+    loadInitialData();
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -52,15 +61,12 @@ export default function NewMatchPage() {
     setSubmitting(true);
     setErrorMsg(null);
 
-    const firstTeamId = battingFirst === 'A' ? teamAId : teamBId;
-    const secondTeamId = battingFirst === 'A' ? teamBId : teamAId;
-
     const payload: Record<string, unknown> = {
-      team_a_id: firstTeamId,
-      team_b_id: secondTeamId,
+      team_a_id: teamAId,
+      team_b_id: teamBId,
+      match_number: Number(matchNumber) || 1,
       total_overs: totalOvers,
       max_wickets: maxWickets,
-      venue: venue.trim(),
       match_date: matchDate ? new Date(matchDate).toISOString() : new Date().toISOString(),
       status: 'upcoming',
       current_innings: 1,
@@ -149,34 +155,16 @@ export default function NewMatchPage() {
             </div>
           </div>
 
-          {/* Who Bats First */}
-          <div>
-            <label className="block text-sm font-semibold text-blue-950 mb-2">
-              Batting First (1st Innings)
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setBattingFirst('A')}
-                className={`py-2.5 px-4 rounded-xl text-sm font-bold border transition ${
-                  battingFirst === 'A'
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                    : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
-                }`}
-              >
-                {teams.find((t) => t.id === teamAId)?.name || 'Team A'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setBattingFirst('B')}
-                className={`py-2.5 px-4 rounded-xl text-sm font-bold border transition ${
-                  battingFirst === 'B'
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                    : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
-                }`}
-              >
-                {teams.find((t) => t.id === teamBId)?.name || 'Team B'}
-              </button>
+          {/* Pre-Match Coin Toss Notice */}
+          <div className="p-4 bg-blue-50/80 border border-blue-200 rounded-2xl flex items-start gap-3 shadow-sm">
+            <span className="text-xl">🪙</span>
+            <div className="space-y-0.5">
+              <h4 className="text-xs font-black uppercase tracking-wider text-blue-950">
+                Official Coin Toss at Match Start
+              </h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Before play begins, the scorer will record the official coin toss (Who won the toss & whether they choose to <strong>Bat</strong> or <strong>Bowl</strong>). Scoring will be locked until the toss decision is confirmed.
+              </p>
             </div>
           </div>
 
@@ -248,14 +236,19 @@ export default function NewMatchPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-semibold text-blue-950 mb-1">
-                Venue
+                Match Number
               </label>
               <input
-                type="text"
-                value={venue}
-                onChange={(e) => setVenue(e.target.value)}
-                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600"
+                type="number"
+                min={1}
+                max={999}
+                value={matchNumber}
+                onChange={(e) => setMatchNumber(Number(e.target.value))}
+                placeholder="e.g. 1"
+                className="w-full bg-white border border-blue-200 rounded-xl px-4 py-2.5 text-blue-950 text-sm focus:outline-none focus:border-blue-600 font-mono font-bold"
+                required
               />
+              <p className="text-xs text-slate-500 mt-1">Number shown to audience (e.g. Match #1, Match #2)</p>
             </div>
 
             <div>

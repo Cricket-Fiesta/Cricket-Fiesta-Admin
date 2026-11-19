@@ -121,6 +121,10 @@ export default function MatchesPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span className="font-extrabold text-blue-900 bg-blue-50 px-2 py-0.5 rounded-md">
+                    Match #{match.match_number ?? '—'}
+                  </span>
+                  <span>•</span>
                   <span>{match.total_overs} Overs</span>
                   <span>•</span>
                   <span>Max {match.max_wickets || 10} Wickets</span>

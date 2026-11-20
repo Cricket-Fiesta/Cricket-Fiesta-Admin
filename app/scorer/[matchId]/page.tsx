@@ -382,6 +382,48 @@ export default function ScorerPage() {
               : null
           );
           setStatusFeedback(`Match Finished! ${winMargin}`);
+
+          // Automatically advance winner to downstream playoff fixture (Semi-Final / Final)
+          if (winnerTeamId && match) {
+            try {
+              const { data: futureMatches } = await supabase
+                .from('matches')
+                .select('*')
+                .eq('status', 'upcoming');
+
+              if (futureMatches) {
+                const mNum = match.match_number;
+                const matchRef = `(match ${mNum})`.toLowerCase();
+                const qfRef = `quarter-final ${mNum}`.toLowerCase();
+                const sfRef = `semi-final ${mNum}`.toLowerCase();
+
+                for (const fm of futureMatches) {
+                  if (fm.team_a_id && fm.team_b_id) continue;
+                  const note = (fm.status_note || '').toLowerCase();
+
+                  const updates: any = {};
+                  if (!fm.team_a_id) {
+                    const slotA = (note.split('[')[1]?.split(']')[0]?.split(' vs ')[0] || '').toLowerCase();
+                    if (slotA.includes(matchRef) || slotA.includes(qfRef) || slotA.includes(sfRef)) {
+                      updates.team_a_id = winnerTeamId;
+                    }
+                  }
+                  if (!fm.team_b_id) {
+                    const slotB = (note.split('[')[1]?.split(']')[0]?.split(' vs ')[1] || '').toLowerCase();
+                    if (slotB.includes(matchRef) || slotB.includes(qfRef) || slotB.includes(sfRef)) {
+                      updates.team_b_id = winnerTeamId;
+                    }
+                  }
+
+                  if (Object.keys(updates).length > 0) {
+                    await supabase.from('matches').update(updates).eq('id', fm.id);
+                  }
+                }
+              }
+            } catch (advErr) {
+              console.warn('Scorer playoff auto-advance notice:', advErr);
+            }
+          }
         } else if (match.status !== 'live') {
           await updateMatchRecord({ status: 'live', status_note: null });
           setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: null } : null));

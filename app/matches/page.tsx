@@ -2,36 +2,346 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { PlayCircle, PlusCircle, Trophy, RefreshCw, CloudRain, Ban } from 'lucide-react';
+import {
+  PlayCircle,
+  PlusCircle,
+  Trophy,
+  RefreshCw,
+  CloudRain,
+  Ban,
+  Calendar,
+  CheckCircle2,
+  X,
+  AlertCircle,
+  Check,
+  Zap,
+  AlertTriangle,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { Match, Team } from '@/types/cricket';
 import TeamLogo from '@/components/TeamLogo';
 
-interface MatchWithTeams extends Match {
-  team_a: Team;
-  team_b: Team;
+interface MatchWithTeams extends Omit<Match, 'team_a' | 'team_b' | 'team_a_id' | 'team_b_id'> {
+  team_a_id?: string | null;
+  team_b_id?: string | null;
+  team_a?: Team | null;
+  team_b?: Team | null;
+}
+
+function extractSlotName(statusNote: string | null | undefined, slot: 'A' | 'B'): string {
+  if (!statusNote) return 'TBD (To Be Decided)';
+  if (statusNote.includes('[') && statusNote.includes(']')) {
+    const inside = statusNote.split('[')[1].split(']')[0];
+    if (inside.includes(' vs ')) {
+      const parts = inside.split(' vs ');
+      if (slot === 'A') return parts[0].replace('TBD:', '').trim();
+      if (slot === 'B') return parts[1].replace('TBD:', '').trim();
+    }
+  }
+  return slot === 'A' ? 'TBD (Winner Match A)' : 'TBD (Winner Match B)';
+}
+
+// Helper to find which completed match produced the winner for a given TBD slot
+function resolveSourceMatch(slotText: string, allMatches: MatchWithTeams[]): MatchWithTeams | null {
+  const text = (slotText || '').toLowerCase();
+
+  // 1. Direct match reference: "(Match 1)", "Match 2", "M#1"
+  const matchNum = text.match(/(?:match|m#)\s*(\d+)/i);
+  if (matchNum) {
+    const targetNum = parseInt(matchNum[1], 10);
+    const found = allMatches.find((m) => m.match_number === targetNum);
+    if (found) return found;
+  }
+
+  // 2. Quarter-Final reference: "Quarter-Final 1", "QF1", "QF 1"
+  const qfMatch = text.match(/(?:quarter[- ]?final|qf)\s*(\d+)/i);
+  if (qfMatch) {
+    const qfNum = parseInt(qfMatch[1], 10);
+    const found = allMatches.find((m) => {
+      const note = (m.status_note || '').toLowerCase();
+      return (
+        note.includes(`quarter-final ${qfNum}`) ||
+        note.includes(`quarter-final${qfNum}`) ||
+        note.includes(`qf ${qfNum}`) ||
+        note.includes(`qf${qfNum}`) ||
+        m.match_number === qfNum
+      );
+    });
+    if (found) return found;
+  }
+
+  // 3. Semi-Final reference: "Semi-Final 1", "SF1", "SF 1"
+  const sfMatch = text.match(/(?:semi[- ]?final|sf)\s*(\d+)/i);
+  if (sfMatch) {
+    const sfNum = parseInt(sfMatch[1], 10);
+    const found = allMatches.find((m) => {
+      const note = (m.status_note || '').toLowerCase();
+      return (
+        note.includes(`semi-final ${sfNum}`) ||
+        note.includes(`semi-final${sfNum}`) ||
+        note.includes(`sf ${sfNum}`) ||
+        note.includes(`sf${sfNum}`)
+      );
+    });
+    if (found) return found;
+  }
+
+  return null;
 }
 
 export default function MatchesPage() {
   const [matches, setMatches] = useState<MatchWithTeams[]>([]);
+  const [allTeams, setAllTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
+  const [autoAdvanceNotice, setAutoAdvanceNotice] = useState<string | null>(null);
+  const [autoAdvancing, setAutoAdvancing] = useState(false);
 
-  const fetchMatches = async () => {
+  // Assign Qualified Teams Modal
+  const [qualifyingMatch, setQualifyingMatch] = useState<MatchWithTeams | null>(null);
+  const [selectedTeamAId, setSelectedTeamAId] = useState<string>('');
+  const [selectedTeamBId, setSelectedTeamBId] = useState<string>('');
+  const [tiedSrcA, setTiedSrcA] = useState<MatchWithTeams | null>(null);
+  const [tiedSrcB, setTiedSrcB] = useState<MatchWithTeams | null>(null);
+  const [assigningLoading, setAssigningLoading] = useState(false);
+  const [assignError, setAssignError] = useState<string | null>(null);
+
+  // Automatic playoff bracket resolver: fills completed match winners into TBD slots
+  const autoAdvanceMatches = async (
+    currentMatches: MatchWithTeams[],
+    teamsList: Team[],
+    showNotice = false
+  ) => {
+    setAutoAdvancing(true);
+    let updatedCount = 0;
+    const workingMatches = [...currentMatches];
+
+    // Two passes so QF -> Semi-Final advances, then Semi-Final -> Grand Final can also advance
+    for (let pass = 0; pass < 2; pass++) {
+      let passUpdated = false;
+
+      for (let i = 0; i < workingMatches.length; i++) {
+        const m = workingMatches[i];
+        if (m.status !== 'upcoming') continue;
+        if (m.team_a_id && m.team_b_id) continue;
+
+        let newTeamAId = m.team_a_id || null;
+        let newTeamBId = m.team_b_id || null;
+        let matchChanged = false;
+
+        // Check Slot A if not set
+        if (!newTeamAId) {
+          const slotA = extractSlotName(m.status_note, 'A');
+          const srcA = resolveSourceMatch(slotA, workingMatches);
+          if (srcA && srcA.status === 'completed' && srcA.winner_team_id) {
+            newTeamAId = srcA.winner_team_id;
+            matchChanged = true;
+          }
+        }
+
+        // Check Slot B if not set
+        if (!newTeamBId) {
+          const slotB = extractSlotName(m.status_note, 'B');
+          const srcB = resolveSourceMatch(slotB, workingMatches);
+          if (srcB && srcB.status === 'completed' && srcB.winner_team_id) {
+            newTeamBId = srcB.winner_team_id;
+            matchChanged = true;
+          }
+        }
+
+        if (matchChanged) {
+          const { error } = await supabase
+            .from('matches')
+            .update({
+              team_a_id: newTeamAId,
+              team_b_id: newTeamBId,
+            })
+            .eq('id', m.id);
+
+          if (!error) {
+            const tA = teamsList.find((t) => t.id === newTeamAId) || null;
+            const tB = teamsList.find((t) => t.id === newTeamBId) || null;
+            workingMatches[i] = {
+              ...m,
+              team_a_id: newTeamAId,
+              team_b_id: newTeamBId,
+              team_a: tA,
+              team_b: tB,
+            };
+            passUpdated = true;
+            updatedCount++;
+          }
+        }
+      }
+
+      if (!passUpdated) break;
+    }
+
+    if (updatedCount > 0) {
+      setMatches([...workingMatches]);
+      setAutoAdvanceNotice(`⚡ Auto-advanced ${updatedCount} team slot(s) into playoff bracket!`);
+      setTimeout(() => setAutoAdvanceNotice(null), 7000);
+    } else if (showNotice) {
+      setAutoAdvanceNotice('All available match winners have already been advanced.');
+      setTimeout(() => setAutoAdvanceNotice(null), 4000);
+    }
+
+    setAutoAdvancing(false);
+  };
+
+  const fetchData = async () => {
     setLoading(true);
-    const { data, error } = await supabase
-      .from('matches')
-      .select('*, team_a:team_a_id(*), team_b:team_b_id(*)')
-      .order('match_date', { ascending: false });
+    const [matchesRes, teamsRes] = await Promise.all([
+      supabase
+        .from('matches')
+        .select('*, team_a:team_a_id(*), team_b:team_b_id(*)')
+        .order('match_number', { ascending: true }),
+      supabase.from('teams').select('*').order('name'),
+    ]);
 
-    if (!error && data) {
-      setMatches(data as any);
+    if (!matchesRes.error && matchesRes.data && teamsRes.data) {
+      let localNotes: Record<number, string> = {};
+      try {
+        localNotes = JSON.parse(localStorage.getItem('cricket_fiesta_fixture_notes') || '{}');
+      } catch { }
+
+      const sorted = [...matchesRes.data].sort((a: any, b: any) => {
+        const numA = typeof a.match_number === 'number' ? a.match_number : 9999;
+        const numB = typeof b.match_number === 'number' ? b.match_number : 9999;
+        if (numA !== numB) return numA - numB;
+        return new Date(a.match_date || 0).getTime() - new Date(b.match_date || 0).getTime();
+      });
+
+      const enhanced: MatchWithTeams[] = sorted.map((m: any) => ({
+        ...m,
+        status_note: m.status_note || localNotes[m.match_number] || null,
+      }));
+
+      setMatches(enhanced);
+      setAllTeams(teamsRes.data);
+
+      // Automatically advance any qualified winners into TBD playoff fixtures!
+      await autoAdvanceMatches(enhanced, teamsRes.data);
+    } else {
+      if (matchesRes.data) setMatches(matchesRes.data as any);
+      if (teamsRes.data) setAllTeams(teamsRes.data);
     }
     setLoading(false);
   };
 
   useEffect(() => {
-    fetchMatches();
+    fetchData();
   }, []);
+
+  const openAssignModal = (match: MatchWithTeams) => {
+    setQualifyingMatch(match);
+    const slotA = extractSlotName(match.status_note, 'A');
+    const slotB = extractSlotName(match.status_note, 'B');
+    const srcA = resolveSourceMatch(slotA, matches);
+    const srcB = resolveSourceMatch(slotB, matches);
+
+    // Auto-predict winner from source matches if known
+    setSelectedTeamAId(match.team_a_id || srcA?.winner_team_id || '');
+    setSelectedTeamBId(match.team_b_id || srcB?.winner_team_id || '');
+
+    // Check if source match ended in a tie
+    const isTiedA =
+      srcA?.status === 'completed' &&
+      !srcA.winner_team_id &&
+      (srcA.win_margin?.toLowerCase().includes('tie') || false);
+    const isTiedB =
+      srcB?.status === 'completed' &&
+      !srcB.winner_team_id &&
+      (srcB.win_margin?.toLowerCase().includes('tie') || false);
+
+    setTiedSrcA(isTiedA ? srcA : null);
+    setTiedSrcB(isTiedB ? srcB : null);
+    setAssignError(null);
+  };
+
+  const handleSaveQualifiedTeams = async () => {
+    if (!qualifyingMatch) return;
+    if (!selectedTeamAId || !selectedTeamBId) {
+      setAssignError('Please select both Team A and Team B.');
+      return;
+    }
+    if (selectedTeamAId === selectedTeamBId) {
+      setAssignError('Team A and Team B cannot be the same team.');
+      return;
+    }
+
+    setAssigningLoading(true);
+    setAssignError(null);
+
+    // 1. Update this playoff match
+    const { error } = await supabase
+      .from('matches')
+      .update({
+        team_a_id: selectedTeamAId,
+        team_b_id: selectedTeamBId,
+      })
+      .eq('id', qualifyingMatch.id);
+
+    if (error) {
+      setAssignError(`Failed to save teams: ${error.message}`);
+      setAssigningLoading(false);
+      return;
+    }
+
+    // 2. If tied match had its winner chosen, also update that source match in Supabase
+    if (tiedSrcA && (selectedTeamAId === tiedSrcA.team_a_id || selectedTeamAId === tiedSrcA.team_b_id)) {
+      const winnerName = allTeams.find((t) => t.id === selectedTeamAId)?.name || 'Team';
+      await supabase
+        .from('matches')
+        .update({
+          winner_team_id: selectedTeamAId,
+          win_margin: `${winnerName} won Super Over`,
+        })
+        .eq('id', tiedSrcA.id);
+    }
+    if (tiedSrcB && (selectedTeamBId === tiedSrcB.team_a_id || selectedTeamBId === tiedSrcB.team_b_id)) {
+      const winnerName = allTeams.find((t) => t.id === selectedTeamBId)?.name || 'Team';
+      await supabase
+        .from('matches')
+        .update({
+          winner_team_id: selectedTeamBId,
+          win_margin: `${winnerName} won Super Over`,
+        })
+        .eq('id', tiedSrcB.id);
+    }
+
+    // 3. Update local state
+    const tA = allTeams.find((t) => t.id === selectedTeamAId) || null;
+    const tB = allTeams.find((t) => t.id === selectedTeamBId) || null;
+
+    setMatches((prev) =>
+      prev.map((m) =>
+        m.id === qualifyingMatch.id
+          ? {
+            ...m,
+            team_a_id: selectedTeamAId,
+            team_b_id: selectedTeamBId,
+            team_a: tA,
+            team_b: tB,
+          }
+          : m
+      )
+    );
+
+    setAssigningLoading(false);
+    setQualifyingMatch(null);
+  };
+
+  // Find completed matches with winners for smart quick-fill
+  const completedWinners = matches
+    .filter((m) => m.status === 'completed' && m.winner_team_id)
+    .map((m) => {
+      const winner = allTeams.find((t) => t.id === m.winner_team_id);
+      return {
+        matchNumber: m.match_number,
+        winnerTeam: winner,
+      };
+    })
+    .filter((w) => Boolean(w.winnerTeam));
 
   return (
     <div className="space-y-6">
@@ -43,23 +353,46 @@ export default function MatchesPage() {
           </h1>
           <p className="text-sm text-slate-600">Fixtures, live scoring console, and results</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={fetchMatches}
+            onClick={() => autoAdvanceMatches(matches, allTeams, true)}
+            disabled={autoAdvancing || loading}
+            className="flex items-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 disabled:opacity-50 text-white px-3.5 py-2 rounded-xl text-sm font-bold shadow-sm transition"
+            title="Scan completed matches and auto-fill winners into playoff brackets"
+          >
+            <Zap className={`w-4 h-4 ${autoAdvancing ? 'animate-spin text-amber-200' : ''}`} />
+            <span>Auto-Advance Winners</span>
+          </button>
+          <button
+            onClick={fetchData}
             className="p-2.5 text-blue-700 hover:bg-blue-50 bg-white border border-blue-200 rounded-xl shadow-sm transition"
             title="Refresh"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
           <Link
+            href="/matches/schedule"
+            className="flex items-center gap-2 bg-gradient-to-r from-blue-700 to-indigo-600 hover:from-blue-800 hover:to-indigo-700 text-white px-4 py-2 rounded-xl text-sm font-bold shadow-sm transition"
+          >
+            <Calendar className="w-4 h-4" />
+            <span>Auto-Schedule Fixtures</span>
+          </Link>
+          <Link
             href="/matches/new"
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-sm font-semibold shadow-sm transition"
+            className="flex items-center gap-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-3.5 py-2 rounded-xl text-sm font-semibold shadow-sm transition"
           >
             <PlusCircle className="w-4 h-4" />
-            New Match
+            <span>Single Match</span>
           </Link>
         </div>
       </div>
+
+      {autoAdvanceNotice && (
+        <div className="p-3.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2.5 shadow-xs animate-fade-in">
+          <Zap className="w-4 h-4 text-amber-600 flex-shrink-0" />
+          <span>{autoAdvanceNotice}</span>
+        </div>
+      )}
 
       {loading ? (
         <div className="text-center py-16 text-slate-500">Loading matches...</div>
@@ -72,106 +405,412 @@ export default function MatchesPage() {
           <p className="text-sm text-slate-600 max-w-sm mx-auto">
             Schedule a match between two registered teams to start scoring.
           </p>
-          <Link
-            href="/matches/new"
-            className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-sm shadow-sm"
-          >
-            <PlusCircle className="w-4 h-4" />
-            Schedule Match
-          </Link>
+          <div className="flex items-center justify-center gap-3 flex-wrap pt-2">
+            <Link
+              href="/matches/schedule"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-blue-700 to-indigo-600 hover:from-blue-800 hover:to-indigo-700 text-white font-bold rounded-xl text-sm shadow-md transition"
+            >
+              <Calendar className="w-4 h-4" />
+              Auto-Schedule Tournament Fixtures
+            </Link>
+            <Link
+              href="/matches/new"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-semibold rounded-xl text-sm shadow-sm transition"
+            >
+              <PlusCircle className="w-4 h-4" />
+              Single Match
+            </Link>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
-          {matches.map((match) => (
-            <div
-              key={match.id}
-              className="bg-white border border-blue-100 rounded-2xl p-5 hover:border-blue-300 shadow-sm hover:shadow-md transition flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-            >
-              <div className="space-y-2">
-                <div className="flex items-center gap-4 sm:gap-6">
-                  <div className="flex items-center gap-3 w-40">
-                    <TeamLogo
-                      name={match.team_a?.name || 'Team A'}
-                      shortName={match.team_a?.short_name || 'A'}
-                      logoUrl={match.team_a?.logo_url}
-                      size={44}
-                    />
-                    <div>
-                      <h4 className="font-bold text-blue-950 text-sm truncate">{match.team_a?.name}</h4>
-                      <span className="text-xs text-blue-600 font-mono font-semibold">{match.team_a?.short_name}</span>
-                    </div>
-                  </div>
+          {matches.map((match) => {
+            const hasBothTeams = Boolean(match.team_a_id && match.team_b_id);
+            const slotAName = match.team_a?.name || extractSlotName(match.status_note, 'A');
+            const slotBName = match.team_b?.name || extractSlotName(match.status_note, 'B');
+            const isTbdMatch = !hasBothTeams;
 
-                  <div className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-xs font-extrabold text-blue-700">
-                    VS
-                  </div>
-
-                  <div className="flex items-center gap-3 w-40">
-                    <TeamLogo
-                      name={match.team_b?.name || 'Team B'}
-                      shortName={match.team_b?.short_name || 'B'}
-                      logoUrl={match.team_b?.logo_url}
-                      size={44}
-                    />
-                    <div>
-                      <h4 className="font-bold text-blue-950 text-sm truncate">{match.team_b?.name}</h4>
-                      <span className="text-xs text-blue-600 font-mono font-semibold">{match.team_b?.short_name}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span className="font-extrabold text-blue-900 bg-blue-50 px-2 py-0.5 rounded-md">
-                    Match #{match.match_number ?? '—'}
-                  </span>
-                  <span>•</span>
-                  <span>{match.total_overs} Overs</span>
-                  <span>•</span>
-                  <span>Max {match.max_wickets || 10} Wickets</span>
-                  {match.win_margin && (
-                    <>
-                      <span>•</span>
-                      <span className="font-bold text-blue-700">{match.win_margin}</span>
-                    </>
-                  )}
-                  {match.status_note && (match.status === 'paused' || match.status === 'suspended') && (
-                    <>
-                      <span>•</span>
-                      <span className="font-semibold text-blue-800">{match.status_note}</span>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <span
-                  className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider inline-flex items-center gap-1 ${
-                    match.status === 'live'
-                      ? 'bg-blue-600 text-white animate-pulse'
-                      : match.status === 'paused'
-                      ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                      : match.status === 'suspended' || match.status === 'abandoned'
-                      ? 'bg-slate-200 text-slate-700'
-                      : match.status === 'completed'
-                      ? 'bg-blue-950 text-white'
-                      : 'bg-blue-50 text-blue-700 border border-blue-200'
+            return (
+              <div
+                key={match.id}
+                className={`bg-white border rounded-2xl p-5 shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isTbdMatch
+                    ? 'border-amber-300 hover:border-amber-400 bg-amber-50/20'
+                    : 'border-blue-100 hover:border-blue-300'
                   }`}
-                >
-                  {match.status === 'paused' && <CloudRain className="w-3.5 h-3.5" />}
-                  {(match.status === 'suspended' || match.status === 'abandoned') && <Ban className="w-3.5 h-3.5" />}
-                  {match.status}
-                </span>
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center gap-4 sm:gap-6">
+                    {/* Team A */}
+                    <div className="flex items-center gap-3 w-44">
+                      {match.team_a ? (
+                        <TeamLogo
+                          name={match.team_a.name}
+                          shortName={match.team_a.short_name}
+                          logoUrl={match.team_a.logo_url}
+                          size={44}
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center font-black text-xs flex-shrink-0 shadow-inner">
+                          TBD
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <h4
+                          className={`font-bold text-sm truncate ${match.team_a ? 'text-blue-950' : 'text-amber-900 font-extrabold'
+                            }`}
+                        >
+                          {slotAName}
+                        </h4>
+                        <span
+                          className={`text-xs font-mono font-semibold ${match.team_a ? 'text-blue-600' : 'text-amber-700'
+                            }`}
+                        >
+                          {match.team_a?.short_name || 'TBD'}
+                        </span>
+                      </div>
+                    </div>
 
-                <Link
-                  href={`/scorer/${match.id}`}
-                  className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
-                >
-                  <PlayCircle className="w-4 h-4" />
-                  Open Scorer
-                </Link>
+                    <div className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-xs font-extrabold text-blue-700">
+                      VS
+                    </div>
+
+                    {/* Team B */}
+                    <div className="flex items-center gap-3 w-44">
+                      {match.team_b ? (
+                        <TeamLogo
+                          name={match.team_b.name}
+                          shortName={match.team_b.short_name}
+                          logoUrl={match.team_b.logo_url}
+                          size={44}
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center font-black text-xs flex-shrink-0 shadow-inner">
+                          TBD
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <h4
+                          className={`font-bold text-sm truncate ${match.team_b ? 'text-blue-950' : 'text-amber-900 font-extrabold'
+                            }`}
+                        >
+                          {slotBName}
+                        </h4>
+                        <span
+                          className={`text-xs font-mono font-semibold ${match.team_b ? 'text-blue-600' : 'text-amber-700'
+                            }`}
+                        >
+                          {match.team_b?.short_name || 'TBD'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-extrabold text-blue-900 bg-blue-50 px-2 py-0.5 rounded-md">
+                      Match #{match.match_number ?? '—'}
+                    </span>
+                    <span>•</span>
+                    <span>{match.total_overs} Overs</span>
+                    <span>•</span>
+                    <span>Max {match.max_wickets || 10} Wickets</span>
+
+                    {isTbdMatch && (
+                      <>
+                        <span>•</span>
+                        <span className="font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full border border-amber-300 inline-flex items-center gap-1">
+                          <Trophy className="w-3 h-3 text-amber-600" />
+                          <span>Teams TBD (Awaiting earlier results)</span>
+                        </span>
+                      </>
+                    )}
+
+                    {match.win_margin && (
+                      <>
+                        <span>•</span>
+                        <span className="font-bold text-blue-700">{match.win_margin}</span>
+                      </>
+                    )}
+                    {match.status_note && (
+                      <>
+                        <span>•</span>
+                        <span className="font-semibold text-blue-800">{match.status_note}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span
+                    className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider inline-flex items-center gap-1 ${match.status === 'live'
+                        ? 'bg-blue-600 text-white animate-pulse'
+                        : match.status === 'paused'
+                          ? 'bg-blue-100 text-blue-800 border border-blue-300'
+                          : match.status === 'suspended' || match.status === 'abandoned'
+                            ? 'bg-slate-200 text-slate-700'
+                            : match.status === 'completed'
+                              ? 'bg-blue-950 text-white'
+                              : isTbdMatch
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300 font-extrabold'
+                                : 'bg-blue-50 text-blue-700 border border-blue-200'
+                      }`}
+                  >
+                    {match.status === 'paused' && <CloudRain className="w-3.5 h-3.5" />}
+                    {(match.status === 'suspended' || match.status === 'abandoned') && (
+                      <Ban className="w-3.5 h-3.5" />
+                    )}
+                    {isTbdMatch ? 'TBD Knockout' : match.status}
+                  </span>
+
+                  {/* Assign Qualified Teams Button */}
+                  {isTbdMatch ? (
+                    <button
+                      type="button"
+                      onClick={() => openAssignModal(match)}
+                      className="px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-sm active:scale-95"
+                    >
+                      <Trophy className="w-3.5 h-3.5 text-white" />
+                      <span>Assign Qualified Teams</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openAssignModal(match)}
+                        className="px-2.5 py-2 text-slate-600 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 rounded-xl text-xs font-semibold transition"
+                        title="Change Teams"
+                      >
+                        Edit Teams
+                      </button>
+                      <Link
+                        href={`/scorer/${match.id}`}
+                        className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
+                      >
+                        <PlayCircle className="w-4 h-4" />
+                        Open Scorer
+                      </Link>
+                    </div>
+                  )}
+                </div>
               </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: ASSIGN QUALIFIED TEAMS TO SEMI-FINAL / FINAL      */}
+      {/* ======================================================== */}
+      {qualifyingMatch && (
+        <div className="fixed inset-0 z-50 bg-blue-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 border border-blue-200 shadow-2xl space-y-5 animate-scale-up">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center font-black">
+                  <Trophy className="w-5 h-5 text-amber-600" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-blue-950">
+                    Assign Qualified Teams
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Match #{qualifyingMatch.match_number} • {qualifyingMatch.status_note || 'Playoff Stage'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQualifyingMatch(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-          ))}
+
+            {assignError && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-semibold rounded-xl flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{assignError}</span>
+              </div>
+            )}
+
+            {/* Smart Winner Chips from completed matches */}
+            {completedWinners.length > 0 && (
+              <div className="space-y-1.5 bg-blue-50/60 border border-blue-200 p-3 rounded-2xl">
+                <span className="text-[11px] font-bold text-blue-900 uppercase tracking-wider block">
+                  ⚡ Recent Match Winners (Click to fill):
+                </span>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {completedWinners.map((w, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center gap-1.5 bg-white border border-blue-200 px-2.5 py-1 rounded-xl text-xs shadow-xs"
+                    >
+                      <Trophy className="w-3 h-3 text-amber-500 flex-shrink-0" />
+                      <span className="font-extrabold text-blue-950">
+                        {w.winnerTeam?.name}
+                      </span>
+                      <span className="text-[10px] text-slate-400">(M#{w.matchNumber})</span>
+                      <div className="flex items-center gap-1 pl-1.5 border-l border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTeamAId(w.winnerTeam?.id || '')}
+                          className="text-[10px] font-black text-blue-700 hover:text-blue-900 bg-blue-100 hover:bg-blue-200 px-1.5 py-0.5 rounded"
+                          title="Assign as Team A"
+                        >
+                          Team A
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTeamBId(w.winnerTeam?.id || '')}
+                          className="text-[10px] font-black text-indigo-700 hover:text-indigo-900 bg-indigo-100 hover:bg-indigo-200 px-1.5 py-0.5 rounded"
+                          title="Assign as Team B"
+                        >
+                          Team B
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Tied Match Resolution Prompt */}
+            {tiedSrcA && (
+              <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl text-xs space-y-2">
+                <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                  <span>
+                    Match #{tiedSrcA.match_number} ended in a TIE! Who won the Super Over / Advanced for Team A?
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  {tiedSrcA.team_a && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTeamAId(tiedSrcA.team_a_id || '')}
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamAId === tiedSrcA.team_a_id
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
+                          : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
+                        }`}
+                    >
+                      {tiedSrcA.team_a.name}
+                    </button>
+                  )}
+                  {tiedSrcA.team_b && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTeamAId(tiedSrcA.team_b_id || '')}
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamAId === tiedSrcA.team_b_id
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
+                          : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
+                        }`}
+                    >
+                      {tiedSrcA.team_b.name}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tiedSrcB && (
+              <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl text-xs space-y-2">
+                <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                  <span>
+                    Match #{tiedSrcB.match_number} ended in a TIE! Who won the Super Over / Advanced for Team B?
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  {tiedSrcB.team_a && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTeamBId(tiedSrcB.team_a_id || '')}
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamBId === tiedSrcB.team_a_id
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
+                          : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
+                        }`}
+                    >
+                      {tiedSrcB.team_a.name}
+                    </button>
+                  )}
+                  {tiedSrcB.team_b && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTeamBId(tiedSrcB.team_b_id || '')}
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamBId === tiedSrcB.team_b_id
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
+                          : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
+                        }`}
+                    >
+                      {tiedSrcB.team_b.name}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Team A Dropdown */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-blue-950 uppercase tracking-wider">
+                Select Team A
+              </label>
+              <select
+                value={selectedTeamAId}
+                onChange={(e) => setSelectedTeamAId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-blue-200 text-xs font-bold text-blue-950 bg-slate-50 focus:bg-white cursor-pointer"
+              >
+                <option value="">-- Choose Qualified Team A --</option>
+                {allTeams.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.name} ({team.short_name}) • {team.academic_year || 'No Batch'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Team B Dropdown */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-blue-950 uppercase tracking-wider">
+                Select Team B
+              </label>
+              <select
+                value={selectedTeamBId}
+                onChange={(e) => setSelectedTeamBId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-blue-200 text-xs font-bold text-blue-950 bg-slate-50 focus:bg-white cursor-pointer"
+              >
+                <option value="">-- Choose Qualified Team B --</option>
+                {allTeams.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.name} ({team.short_name}) • {team.academic_year || 'No Batch'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Actions */}
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setQualifyingMatch(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={assigningLoading}
+                onClick={handleSaveQualifiedTeams}
+                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {assigningLoading ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                <span>Confirm & Lock Matchup</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

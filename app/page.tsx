@@ -1,6 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { PlayCircle, ShieldCheck, Users, PlusCircle, Trophy } from 'lucide-react';
+import { PlayCircle, ShieldCheck, Users, PlusCircle, Trophy, UserCheck } from 'lucide-react';
 
 export default function AdminDashboardPage() {
   return (
@@ -27,25 +27,40 @@ export default function AdminDashboardPage() {
               Create Match
             </Link>
             <Link
-              href="/teams/new"
+              href="/teams"
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-800/70 hover:bg-blue-900/80 text-white font-semibold rounded-xl border border-blue-400/40 transition"
             >
               <ShieldCheck className="w-5 h-5" />
-              Add Team with Logo
+              View Teams
             </Link>
             <Link
-              href="/players/new"
+              href="/players"
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-800/70 hover:bg-blue-900/80 text-white font-semibold rounded-xl border border-blue-400/40 transition"
             >
               <Users className="w-5 h-5" />
-              Add Player with Photo
+              View Players
             </Link>
+            <Link
+              href="/registration"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow transition"
+            >
+              <UserCheck className="w-5 h-5" />
+              Registration Control
+            </Link>
+            <a
+              href="http://localhost:3002"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-500/30 hover:bg-blue-500/50 text-white font-semibold rounded-xl border border-blue-300/40 transition"
+            >
+              <span>Player Registration Portal ↗</span>
+            </a>
           </div>
         </div>
       </div>
 
       {/* Quick Navigation Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <Link
           href="/matches"
           className="group bg-white border border-blue-100 hover:border-blue-400 rounded-2xl p-6 transition duration-200 shadow-sm hover:shadow-md"
@@ -53,8 +68,8 @@ export default function AdminDashboardPage() {
           <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 mb-4 group-hover:bg-blue-600 group-hover:text-white transition">
             <PlayCircle className="w-6 h-6" />
           </div>
-          <h2 className="text-xl font-bold text-blue-950 mb-1">Live & Upcoming Matches</h2>
-          <p className="text-sm text-slate-600">
+          <h2 className="text-lg font-bold text-blue-950 mb-1">Matches</h2>
+          <p className="text-xs text-slate-600">
             View scheduled games and launch the ball-by-ball live scoring console.
           </p>
         </Link>
@@ -66,9 +81,9 @@ export default function AdminDashboardPage() {
           <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 mb-4 group-hover:bg-blue-600 group-hover:text-white transition">
             <ShieldCheck className="w-6 h-6" />
           </div>
-          <h2 className="text-xl font-bold text-blue-950 mb-1">Teams & Logos</h2>
-          <p className="text-sm text-slate-600">
-            Manage participating campus teams, custom colors, and upload team emblems.
+          <h2 className="text-lg font-bold text-blue-950 mb-1">Teams &amp; Logos</h2>
+          <p className="text-xs text-slate-600">
+            View registered teams, colors, and upload official badges.
           </p>
         </Link>
 
@@ -79,9 +94,22 @@ export default function AdminDashboardPage() {
           <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 mb-4 group-hover:bg-blue-600 group-hover:text-white transition">
             <Users className="w-6 h-6" />
           </div>
-          <h2 className="text-xl font-bold text-blue-950 mb-1">Players & Photos</h2>
-          <p className="text-sm text-slate-600">
-            Manage squads, player roles, jersey numbers, and player profile avatars.
+          <h2 className="text-lg font-bold text-blue-950 mb-1">Players &amp; Photos</h2>
+          <p className="text-xs text-slate-600">
+            Inspect team squads, player roles, and profile avatars.
+          </p>
+        </Link>
+
+        <Link
+          href="/registration"
+          className="group bg-white border border-blue-100 hover:border-emerald-400 rounded-2xl p-6 transition duration-200 shadow-sm hover:shadow-md"
+        >
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 mb-4 group-hover:bg-emerald-600 group-hover:text-white transition">
+            <UserCheck className="w-6 h-6" />
+          </div>
+          <h2 className="text-lg font-bold text-blue-950 mb-1">Registration Control</h2>
+          <p className="text-xs text-slate-600">
+            Open or close team registrations, set required squad player counts.
           </p>
         </Link>
       </div>

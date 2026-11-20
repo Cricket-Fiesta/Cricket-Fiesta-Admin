@@ -12,6 +12,7 @@ export interface Team {
   tournament_id?: string;
   name: string;
   short_name: string;
+  academic_year?: string;
   logo_url: string | null;
   color_code: string;
   created_at?: string;
@@ -93,6 +94,14 @@ export interface ScorecardSummary {
   bowler_runs: number;
   bowler_wickets: number;
   recent_balls: string;
+  updated_at?: string;
+}
+
+export interface RegistrationSettings {
+  id: string;
+  is_open: boolean;
+  required_player_count: number;
+  close_message?: string;
   updated_at?: string;
 }
 

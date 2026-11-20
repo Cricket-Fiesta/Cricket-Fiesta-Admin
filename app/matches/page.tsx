@@ -202,7 +202,7 @@ export default function MatchesPage() {
       let localNotes: Record<number, string> = {};
       try {
         localNotes = JSON.parse(localStorage.getItem('cricket_fiesta_fixture_notes') || '{}');
-      } catch { }
+      } catch {}
 
       const sorted = [...matchesRes.data].sort((a: any, b: any) => {
         const numA = typeof a.match_number === 'number' ? a.match_number : 9999;
@@ -317,12 +317,12 @@ export default function MatchesPage() {
       prev.map((m) =>
         m.id === qualifyingMatch.id
           ? {
-            ...m,
-            team_a_id: selectedTeamAId,
-            team_b_id: selectedTeamBId,
-            team_a: tA,
-            team_b: tB,
-          }
+              ...m,
+              team_a_id: selectedTeamAId,
+              team_b_id: selectedTeamBId,
+              team_a: tA,
+              team_b: tB,
+            }
           : m
       )
     );
@@ -433,10 +433,11 @@ export default function MatchesPage() {
             return (
               <div
                 key={match.id}
-                className={`bg-white border rounded-2xl p-5 shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isTbdMatch
+                className={`bg-white border rounded-2xl p-5 shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  isTbdMatch
                     ? 'border-amber-300 hover:border-amber-400 bg-amber-50/20'
                     : 'border-blue-100 hover:border-blue-300'
-                  }`}
+                }`}
               >
                 <div className="space-y-2">
                   <div className="flex items-center gap-4 sm:gap-6">
@@ -456,14 +457,16 @@ export default function MatchesPage() {
                       )}
                       <div className="min-w-0">
                         <h4
-                          className={`font-bold text-sm truncate ${match.team_a ? 'text-blue-950' : 'text-amber-900 font-extrabold'
-                            }`}
+                          className={`font-bold text-sm truncate ${
+                            match.team_a ? 'text-blue-950' : 'text-amber-900 font-extrabold'
+                          }`}
                         >
                           {slotAName}
                         </h4>
                         <span
-                          className={`text-xs font-mono font-semibold ${match.team_a ? 'text-blue-600' : 'text-amber-700'
-                            }`}
+                          className={`text-xs font-mono font-semibold ${
+                            match.team_a ? 'text-blue-600' : 'text-amber-700'
+                          }`}
                         >
                           {match.team_a?.short_name || 'TBD'}
                         </span>
@@ -490,14 +493,16 @@ export default function MatchesPage() {
                       )}
                       <div className="min-w-0">
                         <h4
-                          className={`font-bold text-sm truncate ${match.team_b ? 'text-blue-950' : 'text-amber-900 font-extrabold'
-                            }`}
+                          className={`font-bold text-sm truncate ${
+                            match.team_b ? 'text-blue-950' : 'text-amber-900 font-extrabold'
+                          }`}
                         >
                           {slotBName}
                         </h4>
                         <span
-                          className={`text-xs font-mono font-semibold ${match.team_b ? 'text-blue-600' : 'text-amber-700'
-                            }`}
+                          className={`text-xs font-mono font-semibold ${
+                            match.team_b ? 'text-blue-600' : 'text-amber-700'
+                          }`}
                         >
                           {match.team_b?.short_name || 'TBD'}
                         </span>
@@ -541,18 +546,19 @@ export default function MatchesPage() {
 
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <span
-                    className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider inline-flex items-center gap-1 ${match.status === 'live'
+                    className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider inline-flex items-center gap-1 ${
+                      match.status === 'live'
                         ? 'bg-blue-600 text-white animate-pulse'
                         : match.status === 'paused'
-                          ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                          : match.status === 'suspended' || match.status === 'abandoned'
-                            ? 'bg-slate-200 text-slate-700'
-                            : match.status === 'completed'
-                              ? 'bg-blue-950 text-white'
-                              : isTbdMatch
-                                ? 'bg-amber-100 text-amber-900 border border-amber-300 font-extrabold'
-                                : 'bg-blue-50 text-blue-700 border border-blue-200'
-                      }`}
+                        ? 'bg-blue-100 text-blue-800 border border-blue-300'
+                        : match.status === 'suspended' || match.status === 'abandoned'
+                        ? 'bg-slate-200 text-slate-700'
+                        : match.status === 'completed'
+                        ? 'bg-blue-950 text-white'
+                        : isTbdMatch
+                        ? 'bg-amber-100 text-amber-900 border border-amber-300 font-extrabold'
+                        : 'bg-blue-50 text-blue-700 border border-blue-200'
+                    }`}
                   >
                     {match.status === 'paused' && <CloudRain className="w-3.5 h-3.5" />}
                     {(match.status === 'suspended' || match.status === 'abandoned') && (
@@ -688,10 +694,11 @@ export default function MatchesPage() {
                     <button
                       type="button"
                       onClick={() => setSelectedTeamAId(tiedSrcA.team_a_id || '')}
-                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamAId === tiedSrcA.team_a_id
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${
+                        selectedTeamAId === tiedSrcA.team_a_id
                           ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
                           : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
-                        }`}
+                      }`}
                     >
                       {tiedSrcA.team_a.name}
                     </button>
@@ -700,10 +707,11 @@ export default function MatchesPage() {
                     <button
                       type="button"
                       onClick={() => setSelectedTeamAId(tiedSrcA.team_b_id || '')}
-                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamAId === tiedSrcA.team_b_id
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${
+                        selectedTeamAId === tiedSrcA.team_b_id
                           ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
                           : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
-                        }`}
+                      }`}
                     >
                       {tiedSrcA.team_b.name}
                     </button>
@@ -725,10 +733,11 @@ export default function MatchesPage() {
                     <button
                       type="button"
                       onClick={() => setSelectedTeamBId(tiedSrcB.team_a_id || '')}
-                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamBId === tiedSrcB.team_a_id
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${
+                        selectedTeamBId === tiedSrcB.team_a_id
                           ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
                           : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
-                        }`}
+                      }`}
                     >
                       {tiedSrcB.team_a.name}
                     </button>
@@ -737,10 +746,11 @@ export default function MatchesPage() {
                     <button
                       type="button"
                       onClick={() => setSelectedTeamBId(tiedSrcB.team_b_id || '')}
-                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${selectedTeamBId === tiedSrcB.team_b_id
+                      className={`flex-1 py-2 px-2.5 rounded-xl font-bold text-xs border transition ${
+                        selectedTeamBId === tiedSrcB.team_b_id
                           ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
                           : 'bg-white hover:bg-amber-100 text-amber-950 border-amber-300'
-                        }`}
+                      }`}
                     >
                       {tiedSrcB.team_b.name}
                     </button>

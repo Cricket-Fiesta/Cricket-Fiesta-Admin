@@ -10,10 +10,13 @@ import {
   GraduationCap,
   Layers,
   Search,
+  ChevronDown,
+  ChevronUp,
+  Users,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { uploadAsset } from '@/lib/storage';
-import { Team } from '@/types/cricket';
+import { Team, Player } from '@/types/cricket';
 import TeamLogo from '@/components/TeamLogo';
 
 const ACADEMIC_CATEGORIES = [
@@ -26,6 +29,8 @@ const ACADEMIC_CATEGORIES = [
 
 export default function TeamsPage() {
   const [teams, setTeams] = useState<Team[]>([]);
+  const [playersByTeam, setPlayersByTeam] = useState<Record<string, Player[]>>({});
+  const [expandedTeams, setExpandedTeams] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [uploadingTeamId, setUploadingTeamId] = useState<string | null>(null);
   const [updatingYearTeamId, setUpdatingYearTeamId] = useState<string | null>(null);
@@ -36,20 +41,51 @@ export default function TeamsPage() {
 
   const fetchTeams = async () => {
     setLoading(true);
-    const { data, error } = await supabase.from('teams').select('*').order('name');
-    if (!error && data) {
+    const [teamsRes, playersRes] = await Promise.all([
+      supabase.from('teams').select('*').order('name'),
+      supabase.from('players').select('*').order('created_at', { ascending: true }),
+    ]);
+
+    if (!teamsRes.error && teamsRes.data) {
       let storedYears: Record<string, string> = {};
       try {
         storedYears = JSON.parse(localStorage.getItem('cricket_fiesta_team_years') || '{}');
       } catch {}
 
-      const merged = data.map((t) => ({
+      const merged = teamsRes.data.map((t) => ({
         ...t,
         academic_year: t.academic_year || storedYears[t.id] || undefined,
       }));
       setTeams(merged);
     }
+
+    if (!playersRes.error && playersRes.data) {
+      const grouped: Record<string, Player[]> = {};
+      playersRes.data.forEach((p: Player) => {
+        if (!grouped[p.team_id]) {
+          grouped[p.team_id] = [];
+        }
+        grouped[p.team_id].push(p);
+      });
+      setPlayersByTeam(grouped);
+    }
+
     setLoading(false);
+  };
+
+  const toggleTeamDropdown = (teamId: string) => {
+    setExpandedTeams((prev) => ({
+      ...prev,
+      [teamId]: !prev[teamId],
+    }));
+  };
+
+  const toggleAllDropdowns = (expand: boolean) => {
+    const next: Record<string, boolean> = {};
+    teams.forEach((t) => {
+      next[t.id] = expand;
+    });
+    setExpandedTeams(next);
   };
 
   useEffect(() => {
@@ -210,14 +246,27 @@ export default function TeamsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {teams.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const allExpanded = teams.every((t) => expandedTeams[t.id]);
+                toggleAllDropdowns(!allExpanded);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-slate-700 hover:text-blue-700 hover:bg-blue-50 bg-white border border-slate-200 rounded-xl shadow-xs text-xs font-bold transition"
+            >
+              <Users className="w-3.5 h-3.5 text-blue-600" />
+              <span>{teams.every((t) => expandedTeams[t.id]) ? 'Collapse All Squads' : 'Expand All Squads'}</span>
+            </button>
+          )}
           <button
             onClick={fetchTeams}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-blue-700 hover:bg-blue-50 bg-white border border-blue-200 rounded-xl shadow-sm text-sm font-semibold transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-blue-700 hover:bg-blue-50 bg-white border border-blue-200 rounded-xl shadow-sm text-xs font-semibold transition"
             title="Refresh Teams"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
         </div>
@@ -419,87 +468,179 @@ export default function TeamsPage() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {catTeams.map((team) => (
-                      <div
-                        key={team.id}
-                        className="bg-white border border-blue-100 rounded-2xl p-4 sm:p-5 flex items-center gap-4 hover:border-blue-400 shadow-sm hover:shadow-md transition"
-                      >
-                        <TeamLogo
-                          key={team.logo_url || team.id}
-                          name={team.name}
-                          shortName={team.short_name}
-                          logoUrl={team.logo_url}
-                          size={56}
-                        />
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <h3 className="font-extrabold text-blue-950 truncate text-sm sm:text-base">
-                              {team.name}
-                            </h3>
-                            <span className="text-xs px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-mono font-bold text-blue-700">
-                              {team.short_name}
-                            </span>
-                          </div>
+                    {catTeams.map((team) => {
+                      const teamPlayers = playersByTeam[team.id] || [];
+                      const isExpanded = Boolean(expandedTeams[team.id]);
 
-                          <div className="flex items-center gap-1.5 mt-1.5">
-                            <GraduationCap className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
-                            <select
-                              value={team.academic_year || ''}
-                              disabled={updatingYearTeamId === team.id}
-                              onChange={(e) => handleUpdateAcademicYear(team.id, e.target.value)}
-                              className={`text-xs font-bold rounded-lg px-2 py-1 border transition cursor-pointer max-w-full ${
-                                team.academic_year
-                                  ? 'bg-blue-50 text-blue-900 border-blue-200 hover:border-blue-400'
-                                  : 'bg-amber-100 text-amber-950 border-amber-400 font-black'
-                              }`}
-                              title="Assign or change academic year"
-                            >
-                              <option value="">⚠️ Assign Batch Year...</option>
-                              {ACADEMIC_CATEGORIES.map((cat) => (
-                                <option key={cat} value={cat}>
-                                  {cat}
-                                </option>
-                              ))}
-                            </select>
-                            {updatingYearTeamId === team.id && (
-                              <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin flex-shrink-0" />
-                            )}
-                          </div>
+                      return (
+                        <div
+                          key={team.id}
+                          className="bg-white border border-blue-100 rounded-2xl p-4 sm:p-5 flex flex-col justify-between hover:border-blue-400 shadow-sm hover:shadow-md transition"
+                        >
+                          <div className="flex items-start gap-3.5">
+                            <TeamLogo
+                              key={team.logo_url || team.id}
+                              name={team.name}
+                              shortName={team.short_name}
+                              logoUrl={team.logo_url}
+                              size={52}
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h3 className="font-extrabold text-blue-950 truncate text-sm sm:text-base">
+                                  {team.name}
+                                </h3>
+                                <span className="text-xs px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-mono font-bold text-blue-700">
+                                  {team.short_name}
+                                </span>
+                              </div>
 
-                          <div className="flex items-center justify-between gap-2 mt-2.5 pt-2 border-t border-slate-100">
-                            <div className="flex items-center gap-1.5">
-                              <div
-                                className="w-3 h-3 rounded-full border border-blue-200"
-                                style={{ backgroundColor: team.color_code || '#2563EB' }}
-                              />
-                              <span className="text-[11px] text-slate-500">
-                                {team.logo_url ? 'Logo saved' : 'No logo'}
-                              </span>
+                              <div className="flex items-center gap-1.5 mt-1.5">
+                                <GraduationCap className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
+                                <select
+                                  value={team.academic_year || ''}
+                                  disabled={updatingYearTeamId === team.id}
+                                  onChange={(e) => handleUpdateAcademicYear(team.id, e.target.value)}
+                                  className={`text-xs font-bold rounded-lg px-2 py-1 border transition cursor-pointer max-w-full ${
+                                    team.academic_year
+                                      ? 'bg-blue-50 text-blue-900 border-blue-200 hover:border-blue-400'
+                                      : 'bg-amber-100 text-amber-950 border-amber-400 font-black'
+                                  }`}
+                                  title="Assign or change academic year"
+                                >
+                                  <option value="">⚠️ Assign Batch Year...</option>
+                                  {ACADEMIC_CATEGORIES.map((cat) => (
+                                    <option key={cat} value={cat}>
+                                      {cat}
+                                    </option>
+                                  ))}
+                                </select>
+                                {updatingYearTeamId === team.id && (
+                                  <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin flex-shrink-0" />
+                                )}
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-slate-100">
+                                <div className="flex items-center gap-1.5">
+                                  <div
+                                    className="w-3 h-3 rounded-full border border-blue-200"
+                                    style={{ backgroundColor: team.color_code || '#2563EB' }}
+                                  />
+                                  <span className="text-[11px] text-slate-500">
+                                    {team.logo_url ? 'Logo saved' : 'No logo'}
+                                  </span>
+                                </div>
+
+                                <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-0.5 rounded-lg cursor-pointer transition">
+                                  {uploadingTeamId === team.id ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      <span>Uploading</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Upload className="w-3 h-3" />
+                                      <span>{team.logo_url ? 'Change' : 'Upload'}</span>
+                                    </>
+                                  )}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) => handleQuickLogoUpload(team, e)}
+                                    className="hidden"
+                                  />
+                                </label>
+                              </div>
                             </div>
-
-                            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2.5 py-1 rounded-lg cursor-pointer transition">
-                              {uploadingTeamId === team.id ? (
-                                <>
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                  <span>Uploading</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Upload className="w-3 h-3" />
-                                  <span>{team.logo_url ? 'Change' : 'Upload Logo'}</span>
-                                </>
-                              )}
-                              <input
-                                type="file"
-                                accept="image/*"
-                                onChange={(e) => handleQuickLogoUpload(team, e)}
-                                className="hidden"
-                              />
-                            </label>
                           </div>
+
+                          {/* Squad Dropdown Trigger Button */}
+                          <div className="mt-3 pt-2.5 border-t border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => toggleTeamDropdown(team.id)}
+                              className={`w-full px-3 py-2 rounded-xl flex items-center justify-between transition text-xs font-bold border ${
+                                isExpanded
+                                  ? 'bg-blue-50 border-blue-300 text-blue-900 shadow-2xs'
+                                  : 'bg-slate-50/90 hover:bg-blue-50/60 border-slate-200 hover:border-blue-200 text-slate-700'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2">
+                                <Users className="w-4 h-4 text-blue-600" />
+                                <span>Squad Players</span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                    teamPlayers.length > 0
+                                      ? 'bg-blue-600 text-white'
+                                      : 'bg-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  {teamPlayers.length}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 text-[11px] text-blue-700 font-bold">
+                                <span>{isExpanded ? 'Hide' : 'View Players'}</span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-4 h-4 text-blue-600" />
+                                ) : (
+                                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                                )}
+                              </div>
+                            </button>
+                          </div>
+
+                          {/* Expandable Player Roster Dropdown */}
+                          {isExpanded && (
+                            <div className="mt-2.5 p-3 rounded-xl bg-blue-50/60 border border-blue-100 space-y-2 animate-fade-in">
+                              {teamPlayers.length === 0 ? (
+                                <div className="p-3 text-center text-xs text-slate-500 bg-white rounded-lg border border-dashed border-slate-200">
+                                  No registered players found for this team.
+                                </div>
+                              ) : (
+                                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                                  {teamPlayers.map((player, pIdx) => {
+                                    const roleLower = (player.role || '').toLowerCase();
+                                    const roleBadge = roleLower.includes('all')
+                                      ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                      : roleLower.includes('bowl')
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : roleLower.includes('keeper') || roleLower.includes('wk')
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-blue-50 text-blue-700 border-blue-200';
+
+                                    return (
+                                      <div
+                                        key={player.id || pIdx}
+                                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 shadow-2xs hover:border-blue-300 transition text-xs"
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <span className="w-5 h-5 rounded-md bg-blue-100/80 text-blue-900 font-mono font-bold text-[10px] flex items-center justify-center flex-shrink-0">
+                                            {pIdx + 1}
+                                          </span>
+                                          <span className="font-extrabold text-blue-950 truncate">
+                                            {player.name}
+                                          </span>
+                                          {player.is_captain && (
+                                            <span className="text-[9px] font-black px-1.5 py-0.2 bg-amber-500 text-white rounded font-mono">
+                                              C
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span
+                                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex-shrink-0 ${roleBadge}`}
+                                        >
+                                          {player.role || 'Player'}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </section>

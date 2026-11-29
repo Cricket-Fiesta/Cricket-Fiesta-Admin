@@ -20,15 +20,15 @@ import { Match, Team, ScorecardSummary } from '@/types/cricket';
 import TeamLogo from '@/components/TeamLogo';
 import ScoringPad from '@/components/ScoringPad';
 
-function oversToBalls(overs: number): number {
+function oversToBalls(overs: number, ballsPerOver: number = 6): number {
   const wholeOvers = Math.floor(overs);
   const partialBalls = Math.round((overs - wholeOvers) * 10);
-  return wholeOvers * 6 + partialBalls;
+  return wholeOvers * ballsPerOver + partialBalls;
 }
 
-function ballsToOvers(balls: number): number {
+function ballsToOvers(balls: number, ballsPerOver: number = 6): number {
   const safeBalls = Math.max(0, balls);
-  return Number((Math.floor(safeBalls / 6) + (safeBalls % 6) / 10).toFixed(1));
+  return Number((Math.floor(safeBalls / ballsPerOver) + (safeBalls % ballsPerOver) / 10).toFixed(1));
 }
 
 export default function ScorerPage() {
@@ -156,9 +156,52 @@ export default function ScorerPage() {
           if (sc.data.target_runs) {
             setEditTarget(String(sc.data.target_runs));
           }
-          if (sc.data.recent_balls) {
-            setRecentBalls(sc.data.recent_balls.split(',').filter(Boolean));
+          let loadedBalls = sc.data.recent_balls
+            ? sc.data.recent_balls.split(',').filter(Boolean)
+            : [];
+
+          const matchBpo = matchData.balls_per_over || 6;
+          // Self-heal: If recent_balls was truncated by the old 12-ball cap, recover full delivery history
+          const expectedBalls = oversToBalls(sc.data.overs, matchBpo);
+          if (loadedBalls.length < expectedBalls) {
+            try {
+              const { data: allDels } = await supabase
+                .from('deliveries')
+                .select('*')
+                .eq('match_id', matchId)
+                .order('created_at', { ascending: true });
+
+              if (allDels && allDels.length > 0) {
+                const inn1Balls = inn1.data?.total_overs_bowled
+                  ? oversToBalls(Number(inn1.data.total_overs_bowled), matchBpo)
+                  : 0;
+                const currentInningsDels =
+                  sc.data.current_innings === 2 ? allDels.slice(inn1Balls) : allDels;
+
+                if (currentInningsDels.length > loadedBalls.length) {
+                  const reconstructed = currentInningsDels.map((del) => {
+                    const totalRuns = (del.batter_runs || 0) + (del.extra_runs || 0);
+                    if (del.is_wicket) return 'W';
+                    if (del.extra_type === 'wide') return `${del.extra_runs || 1}wd`;
+                    if (del.extra_type === 'no_ball') return `${del.extra_runs || 1}nb`;
+                    if (del.extra_type === 'bye') return `${del.extra_runs || 1}b`;
+                    if (del.extra_type === 'leg_bye') return `${del.extra_runs || 1}lb`;
+                    return totalRuns.toString();
+                  });
+
+                  loadedBalls = reconstructed;
+                  await supabase
+                    .from('scorecards')
+                    .update({ recent_balls: reconstructed.join(',') })
+                    .eq('match_id', matchId);
+                }
+              }
+            } catch (healErr) {
+              console.warn('Delivery timeline heal notice:', healErr);
+            }
           }
+
+          setRecentBalls(loadedBalls);
         } else {
           const initialScore: ScorecardSummary = {
             match_id: matchId,
@@ -190,14 +233,15 @@ export default function ScorerPage() {
     }
   }, [matchId]);
 
+  const ballsPerOver = match?.balls_per_over || 6;
   const totalOvers = match?.total_overs || 20;
-  const maxBalls = totalOvers * 6;
+  const maxBalls = totalOvers * ballsPerOver;
   const maxWickets = match?.max_wickets || 10;
 
   const battingTeam = scorecard?.batting_team_id === teamA?.id ? teamA : teamB;
   const bowlingTeam = scorecard?.batting_team_id === teamA?.id ? teamB : teamA;
 
-  const currentBallsBowled = scorecard ? oversToBalls(scorecard.overs) : 0;
+  const currentBallsBowled = scorecard ? oversToBalls(scorecard.overs, ballsPerOver) : 0;
   const isInnings1Complete =
     scorecard?.current_innings === 1 &&
     (currentBallsBowled >= maxBalls || (scorecard?.wickets ?? 0) >= maxWickets);
@@ -234,9 +278,9 @@ export default function ScorerPage() {
       const runsAdded = payload.batterRuns + payload.extraRuns;
       const isLegalBall = payload.extraType !== 'wide' && payload.extraType !== 'no_ball';
 
-      const prevBalls = oversToBalls(scorecard.overs);
+      const prevBalls = oversToBalls(scorecard.overs, ballsPerOver);
       const newTotalBalls = isLegalBall ? prevBalls + 1 : prevBalls;
-      const newOvers = ballsToOvers(newTotalBalls);
+      const newOvers = ballsToOvers(newTotalBalls, ballsPerOver);
       const newRuns = scorecard.runs + runsAdded;
       const newWickets = scorecard.wickets + (payload.isWicket ? 1 : 0);
 
@@ -247,7 +291,7 @@ export default function ScorerPage() {
       else if (payload.extraType === 'bye') ballTag = `${runsAdded}b`;
       else if (payload.extraType === 'leg_bye') ballTag = `${runsAdded}lb`;
 
-      const updatedRecent = [...recentBalls, ballTag].slice(-12);
+      const updatedRecent = [...recentBalls, ballTag];
       setRecentBalls(updatedRecent);
 
       let newTarget = scorecard.target_runs ?? null;
@@ -272,12 +316,15 @@ export default function ScorerPage() {
 
       setScorecard(updatedScorecard);
 
-      // Save ball delivery
+      // Save ball delivery with accurate 0-indexed over number & ball number
+      const currentOverIndex = Math.floor(prevBalls / ballsPerOver);
+      const ballInOver = (prevBalls % ballsPerOver) + 1;
+
       await supabase.from('deliveries').insert([
         {
           match_id: matchId,
-          over_number: Math.floor(newOvers),
-          ball_number: newTotalBalls % 6 || (newTotalBalls > 0 ? 6 : 0),
+          over_number: currentOverIndex,
+          ball_number: ballInOver,
           batter_runs: payload.batterRuns,
           extra_runs: payload.extraRuns,
           extra_type: payload.extraType,
@@ -537,9 +584,9 @@ export default function ScorerPage() {
         const wasLegal =
           lastDelivery.extra_type !== 'wide' && lastDelivery.extra_type !== 'no_ball';
 
-        const prevBalls = oversToBalls(scorecard.overs);
+        const prevBalls = oversToBalls(scorecard.overs, ballsPerOver);
         const restoredBalls = wasLegal ? Math.max(0, prevBalls - 1) : prevBalls;
-        const restoredOvers = ballsToOvers(restoredBalls);
+        const restoredOvers = ballsToOvers(restoredBalls, ballsPerOver);
 
         const updatedScorecard: ScorecardSummary = {
           ...scorecard,
@@ -714,18 +761,54 @@ export default function ScorerPage() {
     setSubmitting(false);
   };
 
-  // Group recent balls into chronological overs
-  const scorerOverGroups = React.useMemo(() => {
-    if (!recentBalls || recentBalls.length === 0) return [];
-    const groups: { overNumber: number; balls: string[] }[] = [];
-    for (let i = 0; i < recentBalls.length; i += 6) {
-      groups.push({
-        overNumber: Math.floor(i / 6) + 1,
-        balls: recentBalls.slice(i, i + 6),
+  const timelineScrollRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (timelineScrollRef.current) {
+      timelineScrollRef.current.scrollTo({
+        left: timelineScrollRef.current.scrollWidth,
+        behavior: 'smooth',
       });
     }
+  }, [recentBalls.length]);
+
+  // Helper to determine if a ball tag counts as legal (6 legal balls complete an over)
+  const isLegalBallTag = (tag: string) => !tag.includes('wd') && !tag.includes('nb');
+
+  // Group recent balls into chronological overs based on cricket rules (legal balls per over)
+  const scorerOverGroups = React.useMemo(() => {
+    if (!recentBalls || recentBalls.length === 0) return [];
+
+    const groups: { overNumber: number; balls: string[] }[] = [];
+    let currentOverNumber = 1;
+    let currentOverBalls: string[] = [];
+    let legalBallsInOver = 0;
+
+    for (const tag of recentBalls) {
+      currentOverBalls.push(tag);
+      if (isLegalBallTag(tag)) {
+        legalBallsInOver++;
+      }
+      if (legalBallsInOver === ballsPerOver) {
+        groups.push({
+          overNumber: currentOverNumber,
+          balls: currentOverBalls,
+        });
+        currentOverNumber++;
+        currentOverBalls = [];
+        legalBallsInOver = 0;
+      }
+    }
+
+    if (currentOverBalls.length > 0) {
+      groups.push({
+        overNumber: currentOverNumber,
+        balls: currentOverBalls,
+      });
+    }
+
     return groups;
-  }, [recentBalls]);
+  }, [recentBalls, ballsPerOver]);
 
   if (loading) {
     return <div className="text-center py-20 text-slate-500">Loading scoring console...</div>;
@@ -755,7 +838,7 @@ export default function ScorerPage() {
 
         <div className="flex items-center gap-2">
           <span className="text-xs px-3 py-1 rounded-full font-bold bg-white border border-blue-200 text-blue-900">
-            {match?.match_number ? `Match #${match.match_number} • ` : ''}{totalOvers} Overs • Max {maxWickets} Wickets
+            {match?.match_number ? `Match #${match.match_number} • ` : ''}{totalOvers} Overs ({ballsPerOver}b/ov) • Max {maxWickets} Wickets
           </span>
           <span
             className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider ${
@@ -986,30 +1069,41 @@ export default function ScorerPage() {
           </div>
         )}
 
-        {/* Recent Balls Strip (Over by Over with Divider & Horizontal Scroll) */}
+        {/* Over Timeline Strip (Over by Over with Divider & Horizontal Scroll) */}
         <div className="pt-3 border-t border-blue-500/30 space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="text-blue-100 font-extrabold uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-              <span>Recent Balls</span>
+              <span>Over Timeline</span>
               <span className="text-[10px] text-blue-300 font-normal lowercase">(swipe &rarr;)</span>
             </span>
             <span className="text-blue-200 text-xs font-semibold">
-              <strong className="text-white font-mono">{scorecard?.overs.toFixed(1) ?? '0.0'}</strong> ovs bowled
+              <strong className="text-white font-mono">{scorecard?.overs.toFixed(1) ?? '0.0'}</strong> ovs bowled ({recentBalls.length} balls)
             </span>
           </div>
 
           {scorerOverGroups.length === 0 ? (
             <p className="text-xs text-blue-200 italic py-1">No balls bowled in this innings yet</p>
           ) : (
-            <div className="w-full overflow-x-auto pb-2 pt-1 no-scrollbar scroll-smooth">
+            <div ref={timelineScrollRef} className="w-full overflow-x-auto pb-2 pt-1 scroll-smooth">
               <div className="flex items-center gap-2.5 sm:gap-3 min-w-max">
                 {scorerOverGroups.map((group, gIdx) => (
                   <React.Fragment key={group.overNumber}>
                     {/* Over Box */}
-                    <div className="flex flex-col items-center gap-1 flex-shrink-0">
-                      <span className="text-[10px] text-blue-200 font-bold uppercase tracking-wider">
-                        Ov {group.overNumber}
-                      </span>
+                    <div
+                      className={`flex flex-col items-center gap-1 flex-shrink-0 px-2 py-1.5 rounded-xl transition ${
+                        gIdx === scorerOverGroups.length - 1 && !isMatchCompleted
+                          ? 'bg-blue-900/60 border border-blue-400/40 ring-1 ring-blue-300/30'
+                          : 'bg-blue-900/20 border border-blue-500/20'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] text-blue-200 font-bold uppercase tracking-wider">
+                          Ov {group.overNumber}
+                        </span>
+                        {gIdx === scorerOverGroups.length - 1 && !isMatchCompleted && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" title="Active Over" />
+                        )}
+                      </div>
                       <div className="flex items-center gap-1.5">
                         {group.balls.map((b, idx) => (
                           <span

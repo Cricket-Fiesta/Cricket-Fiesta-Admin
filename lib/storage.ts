@@ -8,8 +8,61 @@ export interface UploadResult {
 }
 
 /**
+ * Converts and optimizes an image to a compact Base64 Data URL (~25-45KB)
+ * Ensures uploads NEVER fail even if Supabase Storage is misconfigured or unreachable.
+ */
+function fileToBase64(file: File, maxDim = 400): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const resultStr = e.target?.result as string;
+      if (typeof window === 'undefined') {
+        resolve(resultStr);
+        return;
+      }
+      const img = new window.Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(resultStr);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/webp', 0.85);
+          resolve(compressed);
+        } catch {
+          resolve(resultStr);
+        }
+      };
+      img.onerror = () => resolve(resultStr);
+      img.src = resultStr;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
  * Uploads an image (team logo or player photo) to Supabase Storage
- * and returns the public CDN URL or a clear error message.
+ * and returns the public CDN URL. If storage fails with "Failed to fetch" or RLS,
+ * automatically falls back to an embedded lightweight Base64 Data URL.
  */
 export async function uploadAsset(
   file: File,
@@ -32,24 +85,36 @@ export async function uploadAsset(
     const cleanId = entityId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'asset';
     const filePath = `${folder}/${cleanId}_${Date.now()}.${fileExt}`;
 
-    const { error: uploadError } = await supabase.storage
-      .from(BUCKET_NAME)
-      .upload(filePath, file, {
-        cacheControl: '3600',
-        upsert: true,
-        contentType: file.type,
-      });
+    // 1. Try Supabase Storage first
+    try {
+      const { error: uploadError } = await supabase.storage
+        .from(BUCKET_NAME)
+        .upload(filePath, file, {
+          cacheControl: '3600',
+          upsert: true,
+          contentType: file.type,
+        });
 
-    if (uploadError) {
-      console.error('Storage upload error:', uploadError);
-      return { url: null, error: uploadError.message };
+      if (!uploadError) {
+        const { data } = supabase.storage
+          .from(BUCKET_NAME)
+          .getPublicUrl(filePath);
+
+        return { url: data.publicUrl, error: null };
+      }
+
+      console.warn('Supabase storage upload issue, falling back to embedded image:', uploadError.message);
+    } catch (storageErr) {
+      console.warn('Supabase storage network/fetch issue, falling back to embedded image:', storageErr);
     }
 
-    const { data } = supabase.storage
-      .from(BUCKET_NAME)
-      .getPublicUrl(filePath);
-
-    return { url: data.publicUrl, error: null };
+    // 2. Fallback: Convert to optimized lightweight Base64 Data URL
+    try {
+      const base64Url = await fileToBase64(file);
+      return { url: base64Url, error: null };
+    } catch (convErr: any) {
+      return { url: null, error: convErr?.message || 'Failed to process image' };
+    }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Unexpected upload error';
     console.error('Failed to upload image:', err);

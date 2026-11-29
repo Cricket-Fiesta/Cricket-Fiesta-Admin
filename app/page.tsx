@@ -1,6 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { PlayCircle, ShieldCheck, Users, PlusCircle, Trophy, UserCheck } from 'lucide-react';
+import { PlayCircle, ShieldCheck, Users, PlusCircle, Trophy, UserCheck, GitBranch } from 'lucide-react';
 
 export default function AdminDashboardPage() {
   return (
@@ -34,11 +34,11 @@ export default function AdminDashboardPage() {
               View Teams
             </Link>
             <Link
-              href="/players"
+              href="/matches/schedule"
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-800/70 hover:bg-blue-900/80 text-white font-semibold rounded-xl border border-blue-400/40 transition"
             >
-              <Users className="w-5 h-5" />
-              View Players
+              <GitBranch className="w-5 h-5" />
+              Fixtures &amp; Scheduler
             </Link>
             <Link
               href="/registration"
@@ -88,15 +88,15 @@ export default function AdminDashboardPage() {
         </Link>
 
         <Link
-          href="/players"
+          href="/matches/schedule"
           className="group bg-white border border-blue-100 hover:border-blue-400 rounded-2xl p-6 transition duration-200 shadow-sm hover:shadow-md"
         >
           <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 mb-4 group-hover:bg-blue-600 group-hover:text-white transition">
-            <Users className="w-6 h-6" />
+            <GitBranch className="w-6 h-6" />
           </div>
-          <h2 className="text-lg font-bold text-blue-950 mb-1">Players &amp; Photos</h2>
+          <h2 className="text-lg font-bold text-blue-950 mb-1">Fixtures &amp; Scheduler</h2>
           <p className="text-xs text-slate-600">
-            Inspect team squads, player roles, and profile avatars.
+            Generate and customize tournament brackets, dates, and match orders.
           </p>
         </Link>
 

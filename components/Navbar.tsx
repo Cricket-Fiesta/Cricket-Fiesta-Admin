@@ -56,13 +56,6 @@ export default function Navbar() {
             Teams
           </Link>
           <Link
-            href="/players"
-            className="flex items-center gap-1.5 text-white/90 hover:text-white px-3 py-1.5 rounded-lg hover:bg-blue-600 transition"
-          >
-            <Users className="w-4 h-4" />
-            Players
-          </Link>
-          <Link
             href="/points-table"
             className="flex items-center gap-1.5 text-white/90 hover:text-white px-3 py-1.5 rounded-lg hover:bg-blue-600 transition"
           >

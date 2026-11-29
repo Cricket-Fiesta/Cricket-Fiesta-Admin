@@ -16,6 +16,7 @@ import {
   Check,
   Zap,
   AlertTriangle,
+  Edit3,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { Match, Team } from '@/types/cricket';
@@ -353,46 +354,27 @@ export default function MatchesPage() {
           </h1>
           <p className="text-sm text-slate-600">Fixtures, live scoring console, and results</p>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            onClick={() => autoAdvanceMatches(matches, allTeams, true)}
-            disabled={autoAdvancing || loading}
-            className="flex items-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 disabled:opacity-50 text-white px-3.5 py-2 rounded-xl text-sm font-bold shadow-sm transition"
-            title="Scan completed matches and auto-fill winners into playoff brackets"
-          >
-            <Zap className={`w-4 h-4 ${autoAdvancing ? 'animate-spin text-amber-200' : ''}`} />
-            <span>Auto-Advance Winners</span>
-          </button>
+        <div className="flex items-center gap-2">
           <button
             onClick={fetchData}
-            className="p-2.5 text-blue-700 hover:bg-blue-50 bg-white border border-blue-200 rounded-xl shadow-sm transition"
-            title="Refresh"
+            className="flex items-center gap-1.5 px-3 py-2 text-blue-700 hover:bg-blue-50 bg-white border border-blue-200 rounded-xl shadow-xs text-xs font-bold transition"
+            title="Refresh Matches"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
           </button>
-          <Link
-            href="/matches/schedule"
-            className="flex items-center gap-2 bg-gradient-to-r from-blue-700 to-indigo-600 hover:from-blue-800 hover:to-indigo-700 text-white px-4 py-2 rounded-xl text-sm font-bold shadow-sm transition"
-          >
-            <Calendar className="w-4 h-4" />
-            <span>Auto-Schedule Fixtures</span>
-          </Link>
-          <Link
-            href="/matches/new"
-            className="flex items-center gap-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-3.5 py-2 rounded-xl text-sm font-semibold shadow-sm transition"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>Single Match</span>
-          </Link>
+          {matches.length > 0 && (
+            <Link
+              href="/matches/schedule?mode=edit"
+              className="flex items-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition"
+              title="Edit tournament fixtures"
+            >
+              <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Edit Fixtures</span>
+            </Link>
+          )}
         </div>
       </div>
-
-      {autoAdvanceNotice && (
-        <div className="p-3.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2.5 shadow-xs animate-fade-in">
-          <Zap className="w-4 h-4 text-amber-600 flex-shrink-0" />
-          <span>{autoAdvanceNotice}</span>
-        </div>
-      )}
 
       {loading ? (
         <div className="text-center py-16 text-slate-500">Loading matches...</div>
@@ -411,14 +393,7 @@ export default function MatchesPage() {
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-blue-700 to-indigo-600 hover:from-blue-800 hover:to-indigo-700 text-white font-bold rounded-xl text-sm shadow-md transition"
             >
               <Calendar className="w-4 h-4" />
-              Auto-Schedule Tournament Fixtures
-            </Link>
-            <Link
-              href="/matches/new"
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-semibold rounded-xl text-sm shadow-sm transition"
-            >
-              <PlusCircle className="w-4 h-4" />
-              Single Match
+              Schedule Tournament Fixtures
             </Link>
           </div>
         </div>
@@ -429,116 +404,108 @@ export default function MatchesPage() {
             const slotAName = match.team_a?.name || extractSlotName(match.status_note, 'A');
             const slotBName = match.team_b?.name || extractSlotName(match.status_note, 'B');
             const isTbdMatch = !hasBothTeams;
+            const stageTitle = match.status_note?.split(' • ')[0] || null;
 
             return (
               <div
                 key={match.id}
                 className={`bg-white border rounded-2xl p-5 shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                   isTbdMatch
-                    ? 'border-amber-300 hover:border-amber-400 bg-amber-50/20'
+                    ? 'border-amber-200 hover:border-amber-300'
                     : 'border-blue-100 hover:border-blue-300'
                 }`}
               >
-                <div className="space-y-2">
-                  <div className="flex items-center gap-4 sm:gap-6">
+                <div className="space-y-3">
+                  <div className="flex items-center gap-4 sm:gap-6 flex-wrap sm:flex-nowrap">
                     {/* Team A */}
-                    <div className="flex items-center gap-3 w-44">
+                    <div className="flex items-center gap-3 min-w-[160px] sm:min-w-[200px]">
                       {match.team_a ? (
                         <TeamLogo
                           name={match.team_a.name}
                           shortName={match.team_a.short_name}
                           logoUrl={match.team_a.logo_url}
-                          size={44}
+                          size={42}
                         />
                       ) : (
-                        <div className="w-11 h-11 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center font-black text-xs flex-shrink-0 shadow-inner">
+                        <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 flex items-center justify-center font-extrabold text-xs flex-shrink-0 shadow-2xs">
                           TBD
                         </div>
                       )}
                       <div className="min-w-0">
                         <h4
-                          className={`font-bold text-sm truncate ${
-                            match.team_a ? 'text-blue-950' : 'text-amber-900 font-extrabold'
+                          className={`font-bold text-sm ${
+                            match.team_a ? 'text-blue-950' : 'text-slate-800'
                           }`}
                         >
                           {slotAName}
                         </h4>
-                        <span
-                          className={`text-xs font-mono font-semibold ${
-                            match.team_a ? 'text-blue-600' : 'text-amber-700'
-                          }`}
-                        >
-                          {match.team_a?.short_name || 'TBD'}
-                        </span>
+                        {match.team_a ? (
+                          <span className="text-xs font-mono font-semibold text-blue-600">
+                            {match.team_a.short_name}
+                          </span>
+                        ) : null}
                       </div>
                     </div>
 
-                    <div className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-xs font-extrabold text-blue-700">
-                      VS
+                    <div className="relative flex items-center justify-center flex-shrink-0">
+                      <span className="absolute w-7 h-7 rounded-full bg-blue-500/25 animate-ping" />
+                      <span className="relative z-10 w-7 h-7 rounded-full bg-gradient-to-tr from-blue-700 via-indigo-600 to-blue-500 text-white font-black text-[10px] flex items-center justify-center shadow-md shadow-blue-500/30 border border-white/60 tracking-wider">
+                        VS
+                      </span>
                     </div>
 
                     {/* Team B */}
-                    <div className="flex items-center gap-3 w-44">
+                    <div className="flex items-center gap-3 min-w-[160px] sm:min-w-[200px]">
                       {match.team_b ? (
                         <TeamLogo
                           name={match.team_b.name}
                           shortName={match.team_b.short_name}
                           logoUrl={match.team_b.logo_url}
-                          size={44}
+                          size={42}
                         />
                       ) : (
-                        <div className="w-11 h-11 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center font-black text-xs flex-shrink-0 shadow-inner">
+                        <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 flex items-center justify-center font-extrabold text-xs flex-shrink-0 shadow-2xs">
                           TBD
                         </div>
                       )}
                       <div className="min-w-0">
                         <h4
-                          className={`font-bold text-sm truncate ${
-                            match.team_b ? 'text-blue-950' : 'text-amber-900 font-extrabold'
+                          className={`font-bold text-sm ${
+                            match.team_b ? 'text-blue-950' : 'text-slate-800'
                           }`}
                         >
                           {slotBName}
                         </h4>
-                        <span
-                          className={`text-xs font-mono font-semibold ${
-                            match.team_b ? 'text-blue-600' : 'text-amber-700'
-                          }`}
-                        >
-                          {match.team_b?.short_name || 'TBD'}
-                        </span>
+                        {match.team_b ? (
+                          <span className="text-xs font-mono font-semibold text-blue-600">
+                            {match.team_b.short_name}
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                   </div>
 
+                  {/* Clean info bar */}
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                    <span className="font-extrabold text-blue-900 bg-blue-50 px-2 py-0.5 rounded-md">
+                    <span className="font-extrabold text-blue-950 bg-blue-50 px-2 py-0.5 rounded-md">
                       Match #{match.match_number ?? '—'}
                     </span>
+
+                    {stageTitle && (
+                      <span className="font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                        {stageTitle}
+                      </span>
+                    )}
+
                     <span>•</span>
-                    <span>{match.total_overs} Overs</span>
+                    <span>{match.total_overs} Overs{match.balls_per_over ? ` (${match.balls_per_over}b/ov)` : ''}</span>
                     <span>•</span>
                     <span>Max {match.max_wickets || 10} Wickets</span>
-
-                    {isTbdMatch && (
-                      <>
-                        <span>•</span>
-                        <span className="font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full border border-amber-300 inline-flex items-center gap-1">
-                          <Trophy className="w-3 h-3 text-amber-600" />
-                          <span>Teams TBD (Awaiting earlier results)</span>
-                        </span>
-                      </>
-                    )}
 
                     {match.win_margin && (
                       <>
                         <span>•</span>
                         <span className="font-bold text-blue-700">{match.win_margin}</span>
-                      </>
-                    )}
-                    {match.status_note && (
-                      <>
-                        <span>•</span>
-                        <span className="font-semibold text-blue-800">{match.status_note}</span>
                       </>
                     )}
                   </div>
@@ -578,23 +545,13 @@ export default function MatchesPage() {
                       <span>Assign Qualified Teams</span>
                     </button>
                   ) : (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openAssignModal(match)}
-                        className="px-2.5 py-2 text-slate-600 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 rounded-xl text-xs font-semibold transition"
-                        title="Change Teams"
-                      >
-                        Edit Teams
-                      </button>
-                      <Link
-                        href={`/scorer/${match.id}`}
-                        className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
-                      >
-                        <PlayCircle className="w-4 h-4" />
-                        Open Scorer
-                      </Link>
-                    </div>
+                    <Link
+                      href={`/scorer/${match.id}`}
+                      className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
+                    >
+                      <PlayCircle className="w-4 h-4" />
+                      Open Scorer
+                    </Link>
                   )}
                 </div>
               </div>

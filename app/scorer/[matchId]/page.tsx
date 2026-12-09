@@ -16,6 +16,18 @@ import {
   Coins,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import {
+  encodeMatchRules,
+  getMatchBallsPerOver,
+  getMatchDlsState,
+  getMatchMaxWickets,
+  parseMatchRules,
+} from '@/lib/matchRules';
+import {
+  calculateDlsParScore,
+  calculateDlsRevisedTarget,
+  DlsState,
+} from '@/lib/dls';
 import { Match, Team, ScorecardSummary } from '@/types/cricket';
 import TeamLogo from '@/components/TeamLogo';
 import ScoringPad from '@/components/ScoringPad';
@@ -54,12 +66,16 @@ export default function ScorerPage() {
   // Modals
   const [showPauseModal, setShowPauseModal] = useState(false);
   const [pauseReason, setPauseReason] = useState('Rain Delay');
+  const [applyDlsOnPause, setApplyDlsOnPause] = useState(true);
+  const [showDlsModal, setShowDlsModal] = useState(false);
+  const [dlsNewOvers, setDlsNewOvers] = useState(10);
 
   const [showSuspendModal, setShowSuspendModal] = useState(false);
   const [suspendReason, setSuspendReason] = useState('Match Suspended due to Rain');
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [editOvers, setEditOvers] = useState(10);
+  const [editBallsPerOver, setEditBallsPerOver] = useState(6);
   const [editMaxWickets, setEditMaxWickets] = useState(10);
   const [editTarget, setEditTarget] = useState<string>('');
 
@@ -92,15 +108,58 @@ export default function ScorerPage() {
     return tossDecision === 'bat' ? loser : winner;
   };
 
-  // Safe helper to update matches table (gracefully handles optional columns)
+  // Safe helper to update matches table (gracefully handles optional columns & preserves rule metadata)
   const updateMatchRecord = async (updates: Record<string, unknown>) => {
-    let { error } = await supabase.from('matches').update(updates).eq('id', matchId);
-    if (error && (error.message.includes('status_note') || error.message.includes('max_wickets'))) {
-      const cleaned = { ...updates };
-      delete cleaned.status_note;
-      delete cleaned.max_wickets;
+    const nextBpo =
+      typeof updates.balls_per_over === 'number'
+        ? updates.balls_per_over
+        : getMatchBallsPerOver(match);
+    const nextWkts =
+      typeof updates.max_wickets === 'number'
+        ? updates.max_wickets
+        : getMatchMaxWickets(match);
+    const existingDls = getMatchDlsState(match);
+    const incomingDls =
+      typeof updates.status_note === 'string'
+        ? parseMatchRules(updates.status_note).dls
+        : undefined;
+
+    const payload: Record<string, unknown> = { ...updates };
+
+    if ('status_note' in payload || 'balls_per_over' in payload || 'max_wickets' in payload) {
+      const baseNote =
+        'status_note' in payload
+          ? (payload.status_note as string | null)
+          : match?.status_note;
+      payload.status_note = encodeMatchRules(baseNote, {
+        ballsPerOver: nextBpo,
+        maxWickets: nextWkts,
+        dls: incomingDls !== undefined ? incomingDls : existingDls,
+      });
+    }
+
+    let { error } = await supabase.from('matches').update(payload).eq('id', matchId);
+    if (error && (error.message.includes('status_note') || error.message.includes('max_wickets') || error.message.includes('balls_per_over'))) {
+      const cleaned = { ...payload };
+      if (error.message.includes('status_note')) delete cleaned.status_note;
+      if (error.message.includes('max_wickets')) delete cleaned.max_wickets;
+      if (error.message.includes('balls_per_over')) delete cleaned.balls_per_over;
       const retry = await supabase.from('matches').update(cleaned).eq('id', matchId);
       error = retry.error;
+    }
+
+    if (!error) {
+      setMatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...(updates as Partial<Match>),
+              ...(payload.status_note !== undefined
+                ? { status_note: payload.status_note as string | null }
+                : {}),
+            }
+          : null
+      );
     }
     return error;
   };
@@ -117,7 +176,8 @@ export default function ScorerPage() {
       if (matchData) {
         setMatch(matchData);
         setEditOvers(matchData.total_overs || 20);
-        setEditMaxWickets(matchData.max_wickets || 10);
+        setEditBallsPerOver(getMatchBallsPerOver(matchData));
+        setEditMaxWickets(getMatchMaxWickets(matchData));
         if (matchData.toss_won_by) {
           setTossWinnerId(matchData.toss_won_by);
         }
@@ -160,7 +220,7 @@ export default function ScorerPage() {
             ? sc.data.recent_balls.split(',').filter(Boolean)
             : [];
 
-          const matchBpo = matchData.balls_per_over || 6;
+          const matchBpo = getMatchBallsPerOver(matchData);
           // Self-heal: If recent_balls was truncated by the old 12-ball cap, recover full delivery history
           const expectedBalls = oversToBalls(sc.data.overs, matchBpo);
           if (loadedBalls.length < expectedBalls) {
@@ -233,10 +293,10 @@ export default function ScorerPage() {
     }
   }, [matchId]);
 
-  const ballsPerOver = match?.balls_per_over || 6;
+  const ballsPerOver = getMatchBallsPerOver(match);
   const totalOvers = match?.total_overs || 20;
   const maxBalls = totalOvers * ballsPerOver;
-  const maxWickets = match?.max_wickets || 10;
+  const maxWickets = getMatchMaxWickets(match);
 
   const battingTeam = scorecard?.batting_team_id === teamA?.id ? teamA : teamB;
   const bowlingTeam = scorecard?.batting_team_id === teamA?.id ? teamB : teamA;
@@ -250,14 +310,32 @@ export default function ScorerPage() {
   const isMatchSuspended = match?.status === 'suspended' || match?.status === 'abandoned';
   const isMatchCompleted = match?.status === 'completed';
 
+  const cleanStatusNote = parseMatchRules(match?.status_note).cleanNote;
+  const dlsState = getMatchDlsState(match);
+
+  const liveDlsPar =
+    scorecard?.current_innings === 2 && firstInningsSummary
+      ? calculateDlsParScore({
+          team1Runs: firstInningsSummary.runs,
+          currentOvers: scorecard.overs,
+          currentWickets: scorecard.wickets,
+          currentTotalOvers: totalOvers,
+          originalOvers: dlsState?.originalOvers || totalOvers,
+          ballsPerOver,
+          maxWickets,
+          inn1Resources: dlsState?.inn1Resources || 100,
+          inn2Resources: dlsState?.inn2Resources || 100,
+        })
+      : null;
+
   // Determine why scoring pad should be locked (if any)
   let lockedReason: string | null = null;
   if (isMatchCompleted) {
     lockedReason = `Match Completed — ${match?.win_margin || 'Result finalized'}`;
   } else if (isMatchSuspended) {
-    lockedReason = `Match Suspended — ${match?.status_note || 'Resume match to continue scoring'}`;
+    lockedReason = `Match Suspended — ${cleanStatusNote || 'Resume match to continue scoring'}`;
   } else if (isMatchPaused) {
-    lockedReason = `Match Paused (${match?.status_note || 'Rain Delay'}) — Click "Resume Match" when play restarts`;
+    lockedReason = `Match Paused (${cleanStatusNote || 'Rain Delay'}) — Click "Resume Match" when play restarts`;
   } else if (isInnings1Complete) {
     lockedReason = `1st Innings Completed! Target is ${(scorecard?.runs ?? 0) + 1} runs. Click "Start 2nd Innings" below to switch teams.`;
   }
@@ -361,7 +439,6 @@ export default function ScorerPage() {
 
         const note = `Innings Break — Target ${newTarget} runs`;
         await updateMatchRecord({ status: 'live', status_note: note });
-        setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: note } : null));
         setStatusFeedback(
           `1st Innings ended (${newWickets >= maxWickets ? 'All Out' : 'Overs Completed'}). Target set to ${newTarget} runs!`
         );
@@ -417,17 +494,6 @@ export default function ScorerPage() {
             win_margin: winMargin,
             status_note: null,
           });
-          setMatch((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: 'completed',
-                  winner_team_id: winnerTeamId || undefined,
-                  win_margin: winMargin,
-                  status_note: null,
-                }
-              : null
-          );
           setStatusFeedback(`Match Finished! ${winMargin}`);
 
           // Automatically advance winner to downstream playoff fixture (Semi-Final / Final)
@@ -473,11 +539,9 @@ export default function ScorerPage() {
           }
         } else if (match.status !== 'live') {
           await updateMatchRecord({ status: 'live', status_note: null });
-          setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: null } : null));
         }
       } else if (match.status !== 'live') {
         await updateMatchRecord({ status: 'live', status_note: null });
-        setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: null } : null));
       }
     } catch (err) {
       console.error('Error saving score:', err);
@@ -491,7 +555,24 @@ export default function ScorerPage() {
     if (!scorecard || !match) return;
     setSubmitting(true);
     try {
-      const target = scorecard.target_runs || scorecard.runs + 1;
+      let target = scorecard.target_runs || scorecard.runs + 1;
+
+      if (dlsState?.enabled) {
+        const dlsCalc = calculateDlsRevisedTarget({
+          team1Runs: scorecard.runs,
+          currentInnings: 1,
+          currentOvers: scorecard.overs,
+          currentWickets: scorecard.wickets,
+          previousTotalOvers: totalOvers,
+          newTotalOvers: totalOvers,
+          originalOvers: dlsState.originalOvers || totalOvers,
+          ballsPerOver,
+          maxWickets,
+          inn1Resources: dlsState.inn1Resources,
+          inn2Resources: dlsState.inn2Resources,
+        });
+        target = dlsCalc.revisedTarget;
+      }
 
       // Ensure 1st innings summary is saved
       setFirstInningsSummary({
@@ -546,9 +627,6 @@ export default function ScorerPage() {
         status: 'live',
         status_note: null,
       });
-      setMatch((prev) =>
-        prev ? { ...prev, current_innings: 2, status: 'live', status_note: null } : null
-      );
       setStatusFeedback(
         `2nd Innings started! ${bowlingTeam?.name || 'Team 2'} needs ${target} runs in ${totalOvers} overs.`
       );
@@ -607,17 +685,6 @@ export default function ScorerPage() {
             win_margin: null,
             status_note: null,
           });
-          setMatch((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: 'live',
-                  winner_team_id: undefined,
-                  win_margin: undefined,
-                  status_note: null,
-                }
-              : null
-          );
         }
       }
     } catch (err) {
@@ -670,18 +737,6 @@ export default function ScorerPage() {
       await supabase.from('scorecards').upsert(initialScore);
 
       setScorecard(initialScore);
-      setMatch((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: 'live',
-              toss_won_by: tossWinnerId,
-              elected_to: tossDecision,
-              current_innings: 1,
-              status_note: null,
-            }
-          : null
-      );
 
       setStatusFeedback(
         `Match is now LIVE! ${getTossWinnerTeam()?.name} won toss and elected to ${tossDecision}.`
@@ -694,24 +749,165 @@ export default function ScorerPage() {
     }
   };
 
-  // Pause match (Rain Delay / Break)
+  // Pause match (Rain Delay / Break) - auto-activates DLS Par System when Rain Delay is chosen
   const handleConfirmPause = async () => {
     setSubmitting(true);
     const reason = pauseReason.trim() || 'Rain Delay';
-    await updateMatchRecord({ status: 'paused', status_note: reason });
-    setMatch((prev) => (prev ? { ...prev, status: 'paused', status_note: reason } : null));
+    const currentDls = getMatchDlsState(match);
+    const nextDls: DlsState | null = applyDlsOnPause
+      ? currentDls?.enabled
+        ? currentDls
+        : {
+            enabled: true,
+            originalOvers: totalOvers,
+            inn1Resources: 100,
+            inn2Resources: 100,
+          }
+      : currentDls;
+
+    const encodedNote = encodeMatchRules(reason, {
+      ballsPerOver,
+      maxWickets,
+      dls: nextDls,
+    });
+
+    await updateMatchRecord({ status: 'paused', status_note: encodedNote });
     setShowPauseModal(false);
-    setStatusFeedback(`Match paused: ${reason}`);
+    setStatusFeedback(
+      applyDlsOnPause
+        ? `Match paused (${reason}) — DLS Par System activated!`
+        : `Match paused: ${reason}`
+    );
     setSubmitting(false);
   };
 
-  // Resume match
+  // Resume match (preserving DLS state if active)
   const handleResumeMatch = async () => {
     setSubmitting(true);
     await updateMatchRecord({ status: 'live', status_note: null });
-    setMatch((prev) => (prev ? { ...prev, status: 'live', status_note: null } : null));
     setStatusFeedback('Match resumed! Scoring unlocked.');
     setSubmitting(false);
+  };
+
+  // Apply DLS Reduced Overs & Revised Target, then resume play
+  const handleApplyDlsAndResume = async () => {
+    if (!match) return;
+    setSubmitting(true);
+    const minOversAllowed = Math.max(1, Math.ceil(currentBallsBowled / ballsPerOver) || 1);
+    const safeNewOvers = Math.max(minOversAllowed, Math.min(50, dlsNewOvers));
+    const currentInningsNum: 1 | 2 = scorecard?.current_innings === 2 ? 2 : 1;
+    const origOvers = dlsState?.originalOvers || totalOvers;
+    const team1Score =
+      currentInningsNum === 2 && firstInningsSummary
+        ? firstInningsSummary.runs
+        : scorecard?.runs ?? 0;
+
+    const calc = calculateDlsRevisedTarget({
+      team1Runs: team1Score,
+      currentInnings: currentInningsNum,
+      currentOvers: scorecard?.overs ?? 0,
+      currentWickets: scorecard?.wickets ?? 0,
+      previousTotalOvers: totalOvers,
+      newTotalOvers: safeNewOvers,
+      originalOvers: origOvers,
+      ballsPerOver,
+      maxWickets,
+      inn1Resources: dlsState?.inn1Resources || 100,
+      inn2Resources: dlsState?.inn2Resources || 100,
+    });
+
+    const nextDls: DlsState = {
+      enabled: true,
+      originalOvers: origOvers,
+      inn1Resources: calc.newInn1Resources,
+      inn2Resources: calc.newInn2Resources,
+    };
+
+    const nextNote = encodeMatchRules(null, {
+      ballsPerOver,
+      maxWickets,
+      dls: nextDls,
+    });
+
+    await updateMatchRecord({
+      status: 'live',
+      total_overs: safeNewOvers,
+      status_note: nextNote,
+    });
+
+    if (scorecard && currentInningsNum === 2) {
+      const updatedCard: ScorecardSummary = {
+        ...scorecard,
+        target_runs: calc.revisedTarget,
+      };
+      setScorecard(updatedCard);
+      setEditTarget(String(calc.revisedTarget));
+      await supabase.from('scorecards').upsert(updatedCard);
+    }
+
+    setEditOvers(safeNewOvers);
+    setShowDlsModal(false);
+    setStatusFeedback(
+      currentInningsNum === 2
+        ? `DLS Applied: Match reduced to ${safeNewOvers} overs • Revised Target: ${calc.revisedTarget} runs!`
+        : `DLS Applied: 1st Innings reduced to ${safeNewOvers} overs.`
+    );
+    setSubmitting(false);
+  };
+
+  // Finalize match result immediately via DLS Par Score if rain stops play permanently
+  const handleFinalizeDlsResult = async () => {
+    if (!match || !scorecard || scorecard.current_innings !== 2 || !liveDlsPar) return;
+    setSubmitting(true);
+    try {
+      const currentRuns = scorecard.runs ?? 0;
+      const par = liveDlsPar.parScore;
+      let winnerTeamId: string | null = null;
+      let winMargin = '';
+
+      if (currentRuns > par) {
+        const diff = currentRuns - par;
+        winnerTeamId = scorecard.batting_team_id;
+        winMargin = `${battingTeam?.name || 'Batting Team'} won by ${diff} run${
+          diff === 1 ? '' : 's'
+        } (DLS method)`;
+      } else if (currentRuns < par) {
+        const diff = par - currentRuns;
+        winnerTeamId = scorecard.bowling_team_id;
+        winMargin = `${bowlingTeam?.name || 'Bowling Team'} won by ${diff} run${
+          diff === 1 ? '' : 's'
+        } (DLS method)`;
+      } else {
+        winnerTeamId = null;
+        winMargin = 'Match Tied (DLS method)';
+      }
+
+      await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 2);
+      await supabase.from('innings').insert([
+        {
+          match_id: matchId,
+          innings_number: 2,
+          batting_team_id: scorecard.batting_team_id,
+          bowling_team_id: scorecard.bowling_team_id,
+          total_runs: scorecard.runs,
+          total_wickets: scorecard.wickets,
+          total_overs_bowled: scorecard.overs,
+          is_completed: true,
+        },
+      ]);
+
+      await updateMatchRecord({
+        status: 'completed',
+        winner_team_id: winnerTeamId,
+        win_margin: winMargin,
+        status_note: null,
+      });
+      setStatusFeedback(`Match Finalized via DLS! ${winMargin}`);
+    } catch (err) {
+      console.error('Error finalizing DLS result:', err);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   // Suspend / Abandon match
@@ -723,41 +919,71 @@ export default function ScorerPage() {
       status_note: reason,
       win_margin: reason,
     });
-    setMatch((prev) =>
-      prev ? { ...prev, status: 'suspended', status_note: reason, win_margin: reason } : null
-    );
     setShowSuspendModal(false);
     setStatusFeedback(`Match suspended: ${reason}`);
     setSubmitting(false);
   };
 
-  // Save updated overs / max wickets / DLS target
+  // Save updated overs / balls per over / max wickets / DLS target
   const handleSaveSettings = async () => {
-    if (!match || !scorecard) return;
+    if (!match) return;
     setSubmitting(true);
     const safeOvers = Math.max(1, editOvers);
+    const safeBpo = [4, 5, 6, 8].includes(editBallsPerOver) ? editBallsPerOver : 6;
     const safeWickets = Math.max(1, editMaxWickets);
+    const nextStatusNote = encodeMatchRules(match.status_note, {
+      ballsPerOver: safeBpo,
+      maxWickets: safeWickets,
+    });
 
     await updateMatchRecord({
       total_overs: safeOvers,
+      balls_per_over: safeBpo,
       max_wickets: safeWickets,
+      status_note: nextStatusNote,
     });
 
     setMatch((prev) =>
-      prev ? { ...prev, total_overs: safeOvers, max_wickets: safeWickets } : null
+      prev
+        ? {
+            ...prev,
+            total_overs: safeOvers,
+            balls_per_over: safeBpo,
+            max_wickets: safeWickets,
+            status_note: nextStatusNote,
+          }
+        : null
     );
 
-    if (scorecard.current_innings === 2 && editTarget.trim()) {
-      const parsedTarget = parseInt(editTarget);
-      if (!isNaN(parsedTarget) && parsedTarget > 0) {
-        const updatedCard = { ...scorecard, target_runs: parsedTarget };
+    if (scorecard) {
+      let updatedCard: ScorecardSummary = { ...scorecard };
+      let shouldUpsertScorecard = false;
+
+      // Recalculate overs cleanly if balls_per_over changed mid-innings
+      if (recentBalls.length > 0 && safeBpo !== ballsPerOver) {
+        const legalCount = recentBalls.filter((tag) => !tag.includes('wd') && !tag.includes('nb')).length;
+        updatedCard.overs = ballsToOvers(legalCount, safeBpo);
+        shouldUpsertScorecard = true;
+      }
+
+      if (scorecard.current_innings === 2 && editTarget.trim()) {
+        const parsedTarget = parseInt(editTarget, 10);
+        if (!isNaN(parsedTarget) && parsedTarget > 0) {
+          updatedCard.target_runs = parsedTarget;
+          shouldUpsertScorecard = true;
+        }
+      }
+
+      if (shouldUpsertScorecard) {
         setScorecard(updatedCard);
         await supabase.from('scorecards').upsert(updatedCard);
       }
     }
 
     setShowSettingsModal(false);
-    setStatusFeedback(`Updated rules: ${safeOvers} Overs, Max ${safeWickets} Wickets.`);
+    setStatusFeedback(
+      `Updated rules: ${safeOvers} Overs (${safeBpo}b/ov), Max ${safeWickets} Wickets.`
+    );
     setSubmitting(false);
   };
 
@@ -821,7 +1047,7 @@ export default function ScorerPage() {
   const ballsRemaining = Math.max(0, maxBalls - currentBallsBowled);
   const reqRunRate =
     runsNeeded !== null && ballsRemaining > 0
-      ? ((runsNeeded / ballsRemaining) * 6).toFixed(2)
+      ? ((runsNeeded / ballsRemaining) * ballsPerOver).toFixed(2)
       : '0.00';
 
   return (
@@ -1061,9 +1287,22 @@ export default function ScorerPage() {
               )}
             </div>
             {!isMatchCompleted && runsNeeded !== null && (
-              <div className="font-bold text-white">
-                Need {runsNeeded} run{runsNeeded === 1 ? '' : 's'} in {ballsRemaining} ball
-                {ballsRemaining === 1 ? '' : 's'} • RRR: {reqRunRate}
+              <div className="flex flex-wrap items-center gap-2 font-bold text-white">
+                <span>
+                  Need {runsNeeded} run{runsNeeded === 1 ? '' : 's'} in {ballsRemaining} ball
+                  {ballsRemaining === 1 ? '' : 's'} • RRR: {reqRunRate}
+                </span>
+                {dlsState?.enabled && liveDlsPar && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500 text-white text-xs font-extrabold shadow-xs">
+                    DLS Par: {liveDlsPar.parScore} (
+                    {(scorecard?.runs ?? 0) - liveDlsPar.parScore > 0
+                      ? `+${(scorecard?.runs ?? 0) - liveDlsPar.parScore} ahead`
+                      : (scorecard?.runs ?? 0) - liveDlsPar.parScore < 0
+                      ? `${(scorecard?.runs ?? 0) - liveDlsPar.parScore} behind`
+                      : 'Level'}
+                    )
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -1190,32 +1429,106 @@ export default function ScorerPage() {
         </div>
       )}
 
-      {/* Paused / Rain Delay / Suspended Banner */}
+      {/* Paused / Rain Delay / Suspended Banner with DLS Par Controls */}
       {(isMatchPaused || isMatchSuspended) && (
-        <div className="bg-white border-2 border-blue-300 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center flex-shrink-0">
-              {isMatchSuspended ? <Ban className="w-5 h-5" /> : <CloudRain className="w-5 h-5" />}
+        <div className="bg-white border-2 border-blue-300 rounded-2xl p-5 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center flex-shrink-0">
+                {isMatchSuspended ? <Ban className="w-5 h-5" /> : <CloudRain className="w-5 h-5" />}
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="font-extrabold text-blue-950">
+                    {isMatchSuspended ? 'Match Suspended' : 'Match Paused'}
+                  </h4>
+                  {dlsState?.enabled && (
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-600 text-white">
+                      DLS Active
+                    </span>
+                  )}
+                </div>
+                <p className="text-sm text-slate-600">
+                  {cleanStatusNote || (isMatchSuspended ? 'Play suspended' : 'Rain Delay')}
+                </p>
+              </div>
             </div>
-            <div>
-              <h4 className="font-extrabold text-blue-950">
-                {isMatchSuspended ? 'Match Suspended' : 'Match Paused'}
-              </h4>
-              <p className="text-sm text-slate-600">
-                {match?.status_note || (isMatchSuspended ? 'Play suspended' : 'Rain Delay')}
-              </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isMatchPaused && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    const minAllowed = Math.max(1, Math.ceil(currentBallsBowled / ballsPerOver) || 1);
+                    setDlsNewOvers(Math.max(minAllowed, totalOvers - 1));
+                    setShowDlsModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-xs sm:text-sm rounded-xl transition"
+                >
+                  <SlidersHorizontal className="w-4 h-4" />
+                  Reduce Overs (DLS)
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleResumeMatch}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-sm transition"
+              >
+                <Play className="w-4 h-4 fill-white" />
+                Resume Match
+              </button>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleResumeMatch}
-            className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-sm transition"
-          >
-            <Play className="w-4 h-4 fill-white" />
-            Resume Match
-          </button>
+          {dlsState?.enabled && scorecard?.current_innings === 2 && liveDlsPar && (
+            <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-blue-900">
+                    DLS Par Score:
+                  </span>
+                  <span className="text-lg font-black text-blue-950 font-mono">
+                    {liveDlsPar.parScore}
+                  </span>
+                  <span
+                    className={`text-xs font-extrabold px-2 py-0.5 rounded-full ${
+                      (scorecard.runs ?? 0) > liveDlsPar.parScore
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : (scorecard.runs ?? 0) < liveDlsPar.parScore
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {(scorecard.runs ?? 0) > liveDlsPar.parScore
+                      ? `${battingTeam?.name || 'Batting Team'} ahead by ${
+                          (scorecard.runs ?? 0) - liveDlsPar.parScore
+                        } run(s)`
+                      : (scorecard.runs ?? 0) < liveDlsPar.parScore
+                      ? `${bowlingTeam?.name || 'Bowling Team'} ahead by ${
+                          liveDlsPar.parScore - (scorecard.runs ?? 0)
+                        } run(s)`
+                      : 'Scores Level (DLS Tie)'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Score: <strong>{scorecard.runs}/{scorecard.wickets}</strong> ({scorecard.overs.toFixed(1)} ov) • Resources used: <strong>{liveDlsPar.resourcesUsed}%</strong>
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleFinalizeDlsResult}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-950 hover:bg-blue-900 text-white font-bold text-xs rounded-xl shadow-xs transition whitespace-nowrap"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                Declare DLS Winner
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1240,7 +1553,11 @@ export default function ScorerPage() {
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => setShowPauseModal(true)}
+                onClick={() => {
+                  setPauseReason('Rain Delay');
+                  setApplyDlsOnPause(true);
+                  setShowPauseModal(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition"
               >
                 <CloudRain className="w-3.5 h-3.5 text-blue-600" />
@@ -1263,7 +1580,12 @@ export default function ScorerPage() {
             <button
               type="button"
               disabled={submitting}
-              onClick={() => setShowSettingsModal(true)}
+              onClick={() => {
+                setEditOvers(totalOvers);
+                setEditBallsPerOver(ballsPerOver);
+                setEditMaxWickets(maxWickets);
+                setShowSettingsModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 transition"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -1313,7 +1635,12 @@ export default function ScorerPage() {
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => setPauseReason(preset)}
+                    onClick={() => {
+                      setPauseReason(preset);
+                      const isWeather =
+                        preset === 'Rain Delay' || preset === 'Wet Outfield' || preset === 'Bad Light';
+                      setApplyDlsOnPause(isWeather);
+                    }}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
                       pauseReason === preset
                         ? 'bg-blue-600 text-white border-blue-600'
@@ -1332,6 +1659,27 @@ export default function ScorerPage() {
               placeholder="Custom delay reason..."
               className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2.5 text-sm text-blue-950 focus:outline-none focus:border-blue-600"
             />
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-blue-50/70 border border-blue-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={applyDlsOnPause}
+                onChange={(e) => setApplyDlsOnPause(e.target.checked)}
+                className="mt-0.5 rounded border-blue-300 text-blue-600"
+              />
+              <div className="text-xs space-y-1">
+                <span className="font-extrabold text-blue-950 block">
+                  Apply DLS Par System to Match
+                </span>
+                <span className="text-slate-600 block">
+                  Automatically calculates live DLS Par Score and allows reduced-overs target revision.
+                </span>
+                {applyDlsOnPause && scorecard?.current_innings === 2 && liveDlsPar && (
+                  <span className="inline-block font-bold text-blue-800 bg-white border border-blue-200 px-2 py-0.5 rounded-md mt-1">
+                    Live DLS Par: {liveDlsPar.parScore} ({(scorecard.runs ?? 0) >= liveDlsPar.parScore ? `+${(scorecard.runs ?? 0) - liveDlsPar.parScore} ahead` : `${(scorecard.runs ?? 0) - liveDlsPar.parScore} behind`})
+                  </span>
+                )}
+              </div>
+            </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1351,6 +1699,100 @@ export default function ScorerPage() {
           </div>
         </div>
       )}
+
+      {/* DLS Reduced Overs Modal */}
+      {showDlsModal && (() => {
+        const minAllowed = Math.max(1, Math.ceil(currentBallsBowled / ballsPerOver) || 1);
+        const safeNew = Math.max(minAllowed, Math.min(50, dlsNewOvers));
+        const currInn: 1 | 2 = scorecard?.current_innings === 2 ? 2 : 1;
+        const origOvers = dlsState?.originalOvers || totalOvers;
+        const team1Score =
+          currInn === 2 && firstInningsSummary
+            ? firstInningsSummary.runs
+            : scorecard?.runs ?? 0;
+
+        const preview = calculateDlsRevisedTarget({
+          team1Runs: team1Score,
+          currentInnings: currInn,
+          currentOvers: scorecard?.overs ?? 0,
+          currentWickets: scorecard?.wickets ?? 0,
+          previousTotalOvers: totalOvers,
+          newTotalOvers: safeNew,
+          originalOvers: origOvers,
+          ballsPerOver,
+          maxWickets,
+          inn1Resources: dlsState?.inn1Resources || 100,
+          inn2Resources: dlsState?.inn2Resources || 100,
+        });
+
+        return (
+          <div className="fixed inset-0 bg-blue-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-white border border-blue-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <h4 className="text-lg font-extrabold text-blue-950 flex items-center gap-2">
+                <CloudRain className="w-5 h-5 text-blue-600" />
+                DLS Over Reduction &amp; Target
+              </h4>
+              <p className="text-xs text-slate-600">
+                Set the revised total overs per innings after the rain interruption. DLS automatically recalculates the target.
+              </p>
+
+              <div>
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  New Total Overs (Current: {totalOvers} • Min: {minAllowed})
+                </label>
+                <input
+                  type="number"
+                  min={minAllowed}
+                  max={50}
+                  value={dlsNewOvers}
+                  onChange={(e) => setDlsNewOvers(Math.max(minAllowed, parseInt(e.target.value) || minAllowed))}
+                  className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2.5 text-sm font-bold text-blue-950"
+                />
+              </div>
+
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 space-y-1 text-xs">
+                <div className="flex items-center justify-between font-bold text-blue-950">
+                  <span>Resources Lost:</span>
+                  <span className="font-mono">{preview.resourcesLost}%</span>
+                </div>
+                {currInn === 2 ? (
+                  <>
+                    <div className="flex items-center justify-between font-extrabold text-blue-700 text-sm pt-1 border-t border-blue-200/70">
+                      <span>DLS Revised Target:</span>
+                      <span className="font-mono">{preview.revisedTarget} Runs ({safeNew} Ov)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600">
+                      {battingTeam?.name} will need {Math.max(0, preview.revisedTarget - (scorecard?.runs ?? 0))} more runs.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-blue-800 font-semibold pt-1">
+                    1st Innings shortened to {safeNew} overs (1st innings resources: {preview.newInn1Resources}%).
+                  </p>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDlsModal(false)}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-50 text-blue-800 hover:bg-blue-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleApplyDlsAndResume}
+                  className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-600 text-white hover:bg-blue-700"
+                >
+                  Apply DLS &amp; Resume
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Suspend / Abandon Modal */}
       {showSuspendModal && (
@@ -1434,6 +1876,21 @@ export default function ScorerPage() {
                   onChange={(e) => setEditOvers(Math.max(1, parseInt(e.target.value) || 1))}
                   className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2 text-sm font-bold text-blue-950"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Balls per Over
+                </label>
+                <select
+                  value={editBallsPerOver}
+                  onChange={(e) => setEditBallsPerOver(Number(e.target.value) || 6)}
+                  className="w-full bg-white border border-blue-200 rounded-xl px-3.5 py-2 text-sm font-bold text-blue-950"
+                >
+                  <option value={4}>4 Balls / Over</option>
+                  <option value={5}>5 Balls / Over</option>
+                  <option value={6}>6 Balls / Over (Standard)</option>
+                  <option value={8}>8 Balls / Over</option>
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-blue-950 mb-1">

@@ -19,6 +19,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import { getMatchBallsPerOver, getMatchMaxWickets, parseMatchRules } from '@/lib/matchRules';
 import { Match, Team } from '@/types/cricket';
 import TeamLogo from '@/components/TeamLogo';
 
@@ -30,9 +31,10 @@ interface MatchWithTeams extends Omit<Match, 'team_a' | 'team_b' | 'team_a_id' |
 }
 
 function extractSlotName(statusNote: string | null | undefined, slot: 'A' | 'B'): string {
-  if (!statusNote) return 'TBD (To Be Decided)';
-  if (statusNote.includes('[') && statusNote.includes(']')) {
-    const inside = statusNote.split('[')[1].split(']')[0];
+  const cleanNote = parseMatchRules(statusNote).cleanNote;
+  if (!cleanNote) return 'TBD (To Be Decided)';
+  if (cleanNote.includes('[') && cleanNote.includes(']')) {
+    const inside = cleanNote.split('[')[1].split(']')[0];
     if (inside.includes(' vs ')) {
       const parts = inside.split(' vs ');
       if (slot === 'A') return parts[0].replace('TBD:', '').trim();
@@ -401,10 +403,13 @@ export default function MatchesPage() {
         <div className="space-y-4">
           {matches.map((match) => {
             const hasBothTeams = Boolean(match.team_a_id && match.team_b_id);
+            const parsedRules = parseMatchRules(match.status_note);
             const slotAName = match.team_a?.name || extractSlotName(match.status_note, 'A');
             const slotBName = match.team_b?.name || extractSlotName(match.status_note, 'B');
             const isTbdMatch = !hasBothTeams;
-            const stageTitle = match.status_note?.split(' • ')[0] || null;
+            const stageTitle = parsedRules.cleanNote?.split(' • ')[0] || null;
+            const matchBpo = getMatchBallsPerOver(match);
+            const matchWkts = getMatchMaxWickets(match);
 
             return (
               <div
@@ -498,9 +503,9 @@ export default function MatchesPage() {
                     )}
 
                     <span>•</span>
-                    <span>{match.total_overs} Overs{match.balls_per_over ? ` (${match.balls_per_over}b/ov)` : ''}</span>
+                    <span>{match.total_overs} Overs ({matchBpo}b/ov)</span>
                     <span>•</span>
-                    <span>Max {match.max_wickets || 10} Wickets</span>
+                    <span>Max {matchWkts} Wickets</span>
 
                     {match.win_margin && (
                       <>

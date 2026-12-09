@@ -21,6 +21,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import { encodeMatchRules, getMatchBallsPerOver, getMatchMaxWickets, parseMatchRules } from '@/lib/matchRules';
 import { Team } from '@/types/cricket';
 
 export interface GeneratedFixture {
@@ -205,13 +206,16 @@ export default function TournamentScheduleWizardPage() {
         const teamAObj = activeTeams.find((t) => t.id === m.team_a_id) || null;
         const teamBObj = activeTeams.find((t) => t.id === m.team_b_id) || null;
 
-        let stageName = m.status_note || `Match #${m.match_number || idx + 1}`;
+        const parsedRules = parseMatchRules(m.status_note);
+        const rawNote = parsedRules.cleanNote || '';
+
+        let stageName = rawNote || `Match #${m.match_number || idx + 1}`;
         let placeholderTeamA = '';
         let placeholderTeamB = '';
         let isDecidedLater = !m.team_a_id || !m.team_b_id;
 
-        if (m.status_note && m.status_note.includes(' • [TBD: ')) {
-          const parts = m.status_note.split(' • [TBD: ');
+        if (rawNote && rawNote.includes(' • [TBD: ')) {
+          const parts = rawNote.split(' • [TBD: ');
           stageName = parts[0];
           const tbdPart = parts[1].replace(']', '');
           const tbdTeams = tbdPart.split(' vs ');
@@ -243,8 +247,8 @@ export default function TournamentScheduleWizardPage() {
           isDecidedLater,
           matchDate: m.match_date || new Date().toISOString(),
           totalOvers: m.total_overs || totalOvers,
-          maxWickets: m.max_wickets || maxWickets,
-          ballsPerOver: m.balls_per_over || ballsPerOver,
+          maxWickets: getMatchMaxWickets(m) || maxWickets,
+          ballsPerOver: getMatchBallsPerOver(m) || ballsPerOver,
           venue: m.venue || venue,
         };
       });
@@ -422,21 +426,26 @@ export default function TournamentScheduleWizardPage() {
         }
       }
 
-      const rowsToInsert = activeFixtures.map((f, idx) => ({
-        match_number: f.matchNumber || idx + 1,
-        status_note: f.isDecidedLater
+      const rowsToInsert = activeFixtures.map((f, idx) => {
+        const baseNote = f.isDecidedLater
           ? `${f.stageName} • [TBD: ${f.placeholderTeamA || 'TBD'} vs ${f.placeholderTeamB || 'TBD'}]`
-          : f.stageName,
-        team_a_id: f.teamA ? f.teamA.id : null,
-        team_b_id: f.teamB ? f.teamB.id : null,
-        match_date: f.matchDate,
-        total_overs: f.totalOvers || totalOvers,
-        max_wickets: f.maxWickets || maxWickets,
-        balls_per_over: f.ballsPerOver || ballsPerOver,
-        venue: f.venue || venue,
-        status: 'upcoming',
-        current_innings: 1,
-      }));
+          : f.stageName;
+        const fBpo = f.ballsPerOver || ballsPerOver;
+        const fWkts = f.maxWickets || maxWickets;
+        return {
+          match_number: f.matchNumber || idx + 1,
+          status_note: encodeMatchRules(baseNote, { ballsPerOver: fBpo, maxWickets: fWkts }),
+          team_a_id: f.teamA ? f.teamA.id : null,
+          team_b_id: f.teamB ? f.teamB.id : null,
+          match_date: f.matchDate,
+          total_overs: f.totalOvers || totalOvers,
+          max_wickets: fWkts,
+          balls_per_over: fBpo,
+          venue: f.venue || venue,
+          status: 'upcoming',
+          current_innings: 1,
+        };
+      });
 
       try {
         const fixtureNotes: Record<number, string> = {};

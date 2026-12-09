@@ -1,8 +1,7 @@
 {
-  "/registration/page": "app/registration/page.js",
-  "/matches/schedule/page": "app/matches/schedule/page.js",
+  "/page": "app/page.js",
+  "/matches/new/page": "app/matches/new/page.js",
   "/matches/page": "app/matches/page.js",
   "/scorer/[matchId]/page": "app/scorer/[matchId]/page.js",
-  "/teams/page": "app/teams/page.js",
-  "/points-table/page": "app/points-table/page.js"
+  "/matches/schedule/page": "app/matches/schedule/page.js"
 }

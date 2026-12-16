@@ -21,11 +21,6 @@
       "static/chunks/main-app.js",
       "static/chunks/app/scorer/[matchId]/page.js"
     ],
-    "/matches/new/page": [
-      "static/chunks/webpack.js",
-      "static/chunks/main-app.js",
-      "static/chunks/app/matches/new/page.js"
-    ],
     "/matches/schedule/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",

@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   PauseCircle,
   Coins,
+  Users,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import {
@@ -28,7 +29,7 @@ import {
   calculateDlsRevisedTarget,
   DlsState,
 } from '@/lib/dls';
-import { Match, Team, ScorecardSummary } from '@/types/cricket';
+import { Match, Team, Player, ScorecardSummary } from '@/types/cricket';
 import TeamLogo from '@/components/TeamLogo';
 import ScoringPad from '@/components/ScoringPad';
 
@@ -50,6 +51,8 @@ export default function ScorerPage() {
   const [match, setMatch] = useState<Match | null>(null);
   const [teamA, setTeamA] = useState<Team | null>(null);
   const [teamB, setTeamB] = useState<Team | null>(null);
+  const [teamAPlayers, setTeamAPlayers] = useState<Player[]>([]);
+  const [teamBPlayers, setTeamBPlayers] = useState<Player[]>([]);
   const [scorecard, setScorecard] = useState<ScorecardSummary | null>(null);
   const [recentBalls, setRecentBalls] = useState<string[]>([]);
   const [firstInningsSummary, setFirstInningsSummary] = useState<{
@@ -61,7 +64,20 @@ export default function ScorerPage() {
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+
+  const syncQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+  const unsupportedColsRef = React.useRef<Set<string>>(new Set());
+  const liveStateRef = React.useRef<{
+    match: Match | null;
+    scorecard: ScorecardSummary | null;
+    recentBalls: string[];
+  }>({ match: null, scorecard: null, recentBalls: [] });
+
+  React.useEffect(() => {
+    liveStateRef.current = { match, scorecard, recentBalls };
+  }, [match, scorecard, recentBalls]);
 
   // Modals
   const [showPauseModal, setShowPauseModal] = useState(false);
@@ -138,12 +154,26 @@ export default function ScorerPage() {
       });
     }
 
+    // Strip columns previously discovered to be absent so updates never pay retry latency
+    unsupportedColsRef.current.forEach((col) => {
+      delete payload[col];
+    });
+
     let { error } = await supabase.from('matches').update(payload).eq('id', matchId);
     if (error && (error.message.includes('status_note') || error.message.includes('max_wickets') || error.message.includes('balls_per_over'))) {
       const cleaned = { ...payload };
-      if (error.message.includes('status_note')) delete cleaned.status_note;
-      if (error.message.includes('max_wickets')) delete cleaned.max_wickets;
-      if (error.message.includes('balls_per_over')) delete cleaned.balls_per_over;
+      if (error.message.includes('status_note')) {
+        unsupportedColsRef.current.add('status_note');
+        delete cleaned.status_note;
+      }
+      if (error.message.includes('max_wickets')) {
+        unsupportedColsRef.current.add('max_wickets');
+        delete cleaned.max_wickets;
+      }
+      if (error.message.includes('balls_per_over')) {
+        unsupportedColsRef.current.add('balls_per_over');
+        delete cleaned.balls_per_over;
+      }
       const retry = await supabase.from('matches').update(cleaned).eq('id', matchId);
       error = retry.error;
     }
@@ -185,7 +215,7 @@ export default function ScorerPage() {
           setTossDecision(matchData.elected_to as 'bat' | 'bowl');
         }
 
-        const [tA, tB, sc, inn1] = await Promise.all([
+        const [tA, tB, sc, inn1, pARes, pBRes] = await Promise.all([
           supabase.from('teams').select('*').eq('id', matchData.team_a_id).single(),
           supabase.from('teams').select('*').eq('id', matchData.team_b_id).single(),
           supabase.from('scorecards').select('*').eq('match_id', matchId).maybeSingle(),
@@ -195,10 +225,17 @@ export default function ScorerPage() {
             .eq('match_id', matchId)
             .eq('innings_number', 1)
             .maybeSingle(),
+          supabase.from('players').select('*').eq('team_id', matchData.team_a_id).order('created_at', { ascending: true }),
+          supabase.from('players').select('*').eq('team_id', matchData.team_b_id).order('created_at', { ascending: true }),
         ]);
+
+        const sortByBattingOrder = (list: Player[]) =>
+          [...list].sort((a, b) => (a.jersey_number ?? 999) - (b.jersey_number ?? 999));
 
         if (tA.data) setTeamA(tA.data);
         if (tB.data) setTeamB(tB.data);
+        if (pARes.data) setTeamAPlayers(sortByBattingOrder(pARes.data));
+        if (pBRes.data) setTeamBPlayers(sortByBattingOrder(pBRes.data));
 
         if (inn1.data) {
           const innTeam =
@@ -340,214 +377,258 @@ export default function ScorerPage() {
     lockedReason = `1st Innings Completed! Target is ${(scorecard?.runs ?? 0) + 1} runs. Click "Start 2nd Innings" below to switch teams.`;
   }
 
-  // Record a ball + auto check Innings 1 end & Innings 2 Winner!
-  const handleScoreBall = async (payload: {
+  // Record a ball with 0ms instant UI update + ordered background Supabase sync queue
+  const handleScoreBall = (payload: {
     batterRuns: number;
     extraRuns: number;
     extraType: 'wide' | 'no_ball' | 'bye' | 'leg_bye' | null;
     isWicket: boolean;
     wicketType?: string;
   }) => {
-    if (!scorecard || !match || lockedReason) return;
-    setSubmitting(true);
+    const snap = liveStateRef.current;
+    const activeCard = snap.scorecard;
+    const activeMatch = snap.match;
+    if (!activeCard || !activeMatch) return;
+
+    const bpo = getMatchBallsPerOver(activeMatch);
+    const totalOvs = activeMatch.total_overs || 20;
+    const maxB = totalOvs * bpo;
+    const maxW = getMatchMaxWickets(activeMatch);
+    const currBalls = oversToBalls(activeCard.overs, bpo);
+
+    if (
+      activeMatch.status === 'completed' ||
+      activeMatch.status === 'suspended' ||
+      activeMatch.status === 'abandoned' ||
+      activeMatch.status === 'paused' ||
+      (activeCard.current_innings === 1 && (currBalls >= maxB || activeCard.wickets >= maxW))
+    ) {
+      return;
+    }
+
     setStatusFeedback(null);
 
-    try {
-      const runsAdded = payload.batterRuns + payload.extraRuns;
-      const isLegalBall = payload.extraType !== 'wide' && payload.extraType !== 'no_ball';
+    const runsAdded = payload.batterRuns + payload.extraRuns;
+    const isLegalBall = payload.extraType !== 'wide' && payload.extraType !== 'no_ball';
 
-      const prevBalls = oversToBalls(scorecard.overs, ballsPerOver);
-      const newTotalBalls = isLegalBall ? prevBalls + 1 : prevBalls;
-      const newOvers = ballsToOvers(newTotalBalls, ballsPerOver);
-      const newRuns = scorecard.runs + runsAdded;
-      const newWickets = scorecard.wickets + (payload.isWicket ? 1 : 0);
+    const newTotalBalls = isLegalBall ? currBalls + 1 : currBalls;
+    const newOvers = ballsToOvers(newTotalBalls, bpo);
+    const newRuns = activeCard.runs + runsAdded;
+    const newWickets = activeCard.wickets + (payload.isWicket ? 1 : 0);
 
-      let ballTag = runsAdded.toString();
-      if (payload.isWicket) ballTag = 'W';
-      else if (payload.extraType === 'wide') ballTag = `${runsAdded}wd`;
-      else if (payload.extraType === 'no_ball') ballTag = `${runsAdded}nb`;
-      else if (payload.extraType === 'bye') ballTag = `${runsAdded}b`;
-      else if (payload.extraType === 'leg_bye') ballTag = `${runsAdded}lb`;
+    let ballTag = runsAdded.toString();
+    if (payload.isWicket) ballTag = 'W';
+    else if (payload.extraType === 'wide') ballTag = `${runsAdded}wd`;
+    else if (payload.extraType === 'no_ball') ballTag = `${runsAdded}nb`;
+    else if (payload.extraType === 'bye') ballTag = `${runsAdded}b`;
+    else if (payload.extraType === 'leg_bye') ballTag = `${runsAdded}lb`;
 
-      const updatedRecent = [...recentBalls, ballTag];
-      setRecentBalls(updatedRecent);
+    const updatedRecent = [...snap.recentBalls, ballTag];
+    let newTarget = activeCard.target_runs ?? null;
 
-      let newTarget = scorecard.target_runs ?? null;
+    const reachedEndOfInnings = newTotalBalls >= maxB || newWickets >= maxW;
+    if (activeCard.current_innings === 1 && reachedEndOfInnings) {
+      newTarget = newRuns + 1;
+      setEditTarget(String(newTarget));
+    }
 
-      // Check 1st innings completion
-      const reachedEndOfInnings = newTotalBalls >= maxBalls || newWickets >= maxWickets;
-      if (scorecard.current_innings === 1 && reachedEndOfInnings) {
-        newTarget = newRuns + 1;
-        setEditTarget(String(newTarget));
+    const updatedScorecard: ScorecardSummary = {
+      ...activeCard,
+      runs: newRuns,
+      wickets: newWickets,
+      overs: newOvers,
+      target_runs: newTarget,
+      striker_runs: activeCard.striker_runs + payload.batterRuns,
+      striker_balls: activeCard.striker_balls + (isLegalBall ? 1 : 0),
+      recent_balls: updatedRecent.join(','),
+    };
+
+    // Apply optimistic UI update immediately (0ms delay)
+    liveStateRef.current = {
+      match: activeMatch,
+      scorecard: updatedScorecard,
+      recentBalls: updatedRecent,
+    };
+    setRecentBalls(updatedRecent);
+    setScorecard(updatedScorecard);
+
+    // Check 2nd innings match completion synchronously to lock UI immediately
+    let matchFinished = false;
+    let winnerTeamId: string | null = null;
+    let winMargin = '';
+
+    if (activeCard.current_innings === 2 && activeCard.target_runs) {
+      const target = activeCard.target_runs;
+      if (newRuns >= target) {
+        matchFinished = true;
+        winnerTeamId = activeCard.batting_team_id;
+        const wicketsRemaining = Math.max(1, maxW - newWickets);
+        winMargin = `${battingTeam?.name || 'Batting Team'} won by ${wicketsRemaining} wicket${
+          wicketsRemaining === 1 ? '' : 's'
+        }`;
+      } else if (reachedEndOfInnings) {
+        matchFinished = true;
+        if (newRuns === target - 1) {
+          winnerTeamId = null;
+          winMargin = 'Match Tied';
+        } else {
+          winnerTeamId = activeCard.bowling_team_id;
+          const runDiff = target - 1 - newRuns;
+          winMargin = `${bowlingTeam?.name || 'Bowling Team'} won by ${runDiff} run${
+            runDiff === 1 ? '' : 's'
+          }`;
+        }
       }
+    }
 
-      const updatedScorecard: ScorecardSummary = {
-        ...scorecard,
+    if (activeCard.current_innings === 1 && reachedEndOfInnings) {
+      setFirstInningsSummary({
+        teamName: battingTeam?.name || 'Team 1',
         runs: newRuns,
         wickets: newWickets,
         overs: newOvers,
-        target_runs: newTarget,
-        striker_runs: scorecard.striker_runs + payload.batterRuns,
-        striker_balls: scorecard.striker_balls + (isLegalBall ? 1 : 0),
-        recent_balls: updatedRecent.join(','),
-      };
-
-      setScorecard(updatedScorecard);
-
-      // Save ball delivery with accurate 0-indexed over number & ball number
-      const currentOverIndex = Math.floor(prevBalls / ballsPerOver);
-      const ballInOver = (prevBalls % ballsPerOver) + 1;
-
-      await supabase.from('deliveries').insert([
-        {
-          match_id: matchId,
-          over_number: currentOverIndex,
-          ball_number: ballInOver,
-          batter_runs: payload.batterRuns,
-          extra_runs: payload.extraRuns,
-          extra_type: payload.extraType,
-          is_wicket: payload.isWicket,
-          wicket_type: payload.wicketType || null,
+      });
+      setStatusFeedback(
+        `1st Innings ended (${newWickets >= maxW ? 'All Out' : 'Overs Completed'}). Target set to ${newTarget} runs!`
+      );
+    } else if (matchFinished) {
+      liveStateRef.current = {
+        ...liveStateRef.current,
+        match: {
+          ...activeMatch,
+          status: 'completed',
+          winner_team_id: winnerTeamId || undefined,
+          win_margin: winMargin,
         },
-      ]);
+      };
+      setMatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'completed',
+              winner_team_id: winnerTeamId || undefined,
+              win_margin: winMargin,
+            }
+          : null
+      );
+      setStatusFeedback(`Match Finished! ${winMargin}`);
+    }
 
-      // Upsert live scorecard
-      await supabase.from('scorecards').upsert(updatedScorecard);
+    const currentOverIndex = Math.floor(currBalls / bpo);
+    const ballInOver = (currBalls % bpo) + 1;
 
-      // Handle 1st innings completion summary save
-      if (scorecard.current_innings === 1 && reachedEndOfInnings) {
-        setFirstInningsSummary({
-          teamName: battingTeam?.name || 'Team 1',
-          runs: newRuns,
-          wickets: newWickets,
-          overs: newOvers,
-        });
-
-        await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 1);
-        await supabase.from('innings').insert([
-          {
-            match_id: matchId,
-            innings_number: 1,
-            batting_team_id: scorecard.batting_team_id,
-            bowling_team_id: scorecard.bowling_team_id,
-            total_runs: newRuns,
-            total_wickets: newWickets,
-            total_overs_bowled: newOvers,
-            is_completed: true,
-          },
-        ]);
-
-        const note = `Innings Break — Target ${newTarget} runs`;
-        await updateMatchRecord({ status: 'live', status_note: note });
-        setStatusFeedback(
-          `1st Innings ended (${newWickets >= maxWickets ? 'All Out' : 'Overs Completed'}). Target set to ${newTarget} runs!`
-        );
-      }
-      // Handle 2nd innings auto-winner decision!
-      else if (scorecard.current_innings === 2 && scorecard.target_runs) {
-        const target = scorecard.target_runs;
-        let matchFinished = false;
-        let winnerTeamId: string | null = null;
-        let winMargin = '';
-
-        if (newRuns >= target) {
-          // Chasing team won!
-          matchFinished = true;
-          winnerTeamId = scorecard.batting_team_id;
-          const wicketsRemaining = Math.max(1, maxWickets - newWickets);
-          winMargin = `${battingTeam?.name || 'Batting Team'} won by ${wicketsRemaining} wicket${
-            wicketsRemaining === 1 ? '' : 's'
-          }`;
-        } else if (reachedEndOfInnings) {
-          // All out or overs completed before target
-          matchFinished = true;
-          if (newRuns === target - 1) {
-            winnerTeamId = null;
-            winMargin = 'Match Tied';
-          } else {
-            winnerTeamId = scorecard.bowling_team_id;
-            const runDiff = target - 1 - newRuns;
-            winMargin = `${bowlingTeam?.name || 'Bowling Team'} won by ${runDiff} run${
-              runDiff === 1 ? '' : 's'
-            }`;
-          }
-        }
-
-        if (matchFinished) {
-          await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 2);
-          await supabase.from('innings').insert([
-            {
-              match_id: matchId,
-              innings_number: 2,
-              batting_team_id: scorecard.batting_team_id,
-              bowling_team_id: scorecard.bowling_team_id,
-              total_runs: newRuns,
-              total_wickets: newWickets,
-              total_overs_bowled: newOvers,
-              is_completed: true,
-            },
+    setPendingSyncCount((c) => c + 1);
+    syncQueueRef.current = syncQueueRef.current
+      .then(async () => {
+        try {
+          await Promise.all([
+            supabase.from('deliveries').insert([
+              {
+                match_id: matchId,
+                over_number: currentOverIndex,
+                ball_number: ballInOver,
+                batter_runs: payload.batterRuns,
+                extra_runs: payload.extraRuns,
+                extra_type: payload.extraType,
+                is_wicket: payload.isWicket,
+                wicket_type: payload.wicketType || null,
+              },
+            ]),
+            supabase.from('scorecards').upsert(updatedScorecard),
           ]);
 
-          await updateMatchRecord({
-            status: 'completed',
-            winner_team_id: winnerTeamId,
-            win_margin: winMargin,
-            status_note: null,
-          });
-          setStatusFeedback(`Match Finished! ${winMargin}`);
+          if (activeCard.current_innings === 1 && reachedEndOfInnings) {
+            await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 1);
+            await Promise.all([
+              supabase.from('innings').insert([
+                {
+                  match_id: matchId,
+                  innings_number: 1,
+                  batting_team_id: activeCard.batting_team_id,
+                  bowling_team_id: activeCard.bowling_team_id,
+                  total_runs: newRuns,
+                  total_wickets: newWickets,
+                  total_overs_bowled: newOvers,
+                  is_completed: true,
+                },
+              ]),
+              updateMatchRecord({
+                status: 'live',
+                status_note: `Innings Break — Target ${newTarget} runs`,
+              }),
+            ]);
+          } else if (matchFinished) {
+            await supabase.from('innings').delete().eq('match_id', matchId).eq('innings_number', 2);
+            await Promise.all([
+              supabase.from('innings').insert([
+                {
+                  match_id: matchId,
+                  innings_number: 2,
+                  batting_team_id: activeCard.batting_team_id,
+                  bowling_team_id: activeCard.bowling_team_id,
+                  total_runs: newRuns,
+                  total_wickets: newWickets,
+                  total_overs_bowled: newOvers,
+                  is_completed: true,
+                },
+              ]),
+              updateMatchRecord({
+                status: 'completed',
+                winner_team_id: winnerTeamId,
+                win_margin: winMargin,
+                status_note: null,
+              }),
+            ]);
 
-          // Automatically advance winner to downstream playoff fixture (Semi-Final / Final)
-          if (winnerTeamId && match) {
-            try {
-              const { data: futureMatches } = await supabase
-                .from('matches')
-                .select('*')
-                .eq('status', 'upcoming');
+            if (winnerTeamId && activeMatch) {
+              try {
+                const { data: futureMatches } = await supabase
+                  .from('matches')
+                  .select('*')
+                  .eq('status', 'upcoming');
 
-              if (futureMatches) {
-                const mNum = match.match_number;
-                const matchRef = `(match ${mNum})`.toLowerCase();
-                const qfRef = `quarter-final ${mNum}`.toLowerCase();
-                const sfRef = `semi-final ${mNum}`.toLowerCase();
+                if (futureMatches) {
+                  const mNum = activeMatch.match_number;
+                  const matchRef = `(match ${mNum})`.toLowerCase();
+                  const qfRef = `quarter-final ${mNum}`.toLowerCase();
+                  const sfRef = `semi-final ${mNum}`.toLowerCase();
 
-                for (const fm of futureMatches) {
-                  if (fm.team_a_id && fm.team_b_id) continue;
-                  const note = (fm.status_note || '').toLowerCase();
+                  for (const fm of futureMatches) {
+                    if (fm.team_a_id && fm.team_b_id) continue;
+                    const note = (fm.status_note || '').toLowerCase();
 
-                  const updates: any = {};
-                  if (!fm.team_a_id) {
-                    const slotA = (note.split('[')[1]?.split(']')[0]?.split(' vs ')[0] || '').toLowerCase();
-                    if (slotA.includes(matchRef) || slotA.includes(qfRef) || slotA.includes(sfRef)) {
-                      updates.team_a_id = winnerTeamId;
+                    const updates: any = {};
+                    if (!fm.team_a_id) {
+                      const slotA = (note.split('[')[1]?.split(']')[0]?.split(' vs ')[0] || '').toLowerCase();
+                      if (slotA.includes(matchRef) || slotA.includes(qfRef) || slotA.includes(sfRef)) {
+                        updates.team_a_id = winnerTeamId;
+                      }
                     }
-                  }
-                  if (!fm.team_b_id) {
-                    const slotB = (note.split('[')[1]?.split(']')[0]?.split(' vs ')[1] || '').toLowerCase();
-                    if (slotB.includes(matchRef) || slotB.includes(qfRef) || slotB.includes(sfRef)) {
-                      updates.team_b_id = winnerTeamId;
+                    if (!fm.team_b_id) {
+                      const slotB = (note.split('[')[1]?.split(']')[0]?.split(' vs ')[1] || '').toLowerCase();
+                      if (slotB.includes(matchRef) || slotB.includes(qfRef) || slotB.includes(sfRef)) {
+                        updates.team_b_id = winnerTeamId;
+                      }
                     }
-                  }
 
-                  if (Object.keys(updates).length > 0) {
-                    await supabase.from('matches').update(updates).eq('id', fm.id);
+                    if (Object.keys(updates).length > 0) {
+                      await supabase.from('matches').update(updates).eq('id', fm.id);
+                    }
                   }
                 }
+              } catch (advErr) {
+                console.warn('Scorer playoff auto-advance notice:', advErr);
               }
-            } catch (advErr) {
-              console.warn('Scorer playoff auto-advance notice:', advErr);
             }
+          } else if (activeMatch.status !== 'live') {
+            await updateMatchRecord({ status: 'live', status_note: null });
           }
-        } else if (match.status !== 'live') {
-          await updateMatchRecord({ status: 'live', status_note: null });
+        } catch (err) {
+          console.error('Error saving score:', err);
+        } finally {
+          setPendingSyncCount((c) => Math.max(0, c - 1));
         }
-      } else if (match.status !== 'live') {
-        await updateMatchRecord({ status: 'live', status_note: null });
-      }
-    } catch (err) {
-      console.error('Error saving score:', err);
-    } finally {
-      setSubmitting(false);
-    }
+      });
   };
 
   // Switch from 1st Innings to 2nd Innings
@@ -637,61 +718,86 @@ export default function ScorerPage() {
     }
   };
 
-  // Undo last ball (properly restores overs, runs, wickets & re-opens if accidentally ended)
-  const handleUndo = async () => {
-    if (!recentBalls.length || !scorecard) return;
-    setSubmitting(true);
+  // Undo last ball with 0ms instant UI update + queued background sync
+  const handleUndo = () => {
+    const snap = liveStateRef.current;
+    if (!snap.recentBalls.length || !snap.scorecard || !snap.match) return;
     setStatusFeedback(null);
-    try {
-      const { data: lastDelivery } = await supabase
-        .from('deliveries')
-        .select('*')
-        .eq('match_id', matchId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
 
-      if (lastDelivery) {
-        await supabase.from('deliveries').delete().eq('id', lastDelivery.id);
+    const activeCard = snap.scorecard;
+    const activeMatch = snap.match;
+    const bpo = getMatchBallsPerOver(activeMatch);
+    const lastTag = snap.recentBalls[snap.recentBalls.length - 1];
+    const newRecent = snap.recentBalls.slice(0, -1);
 
-        const newRecent = recentBalls.slice(0, -1);
-        setRecentBalls(newRecent);
+    const isWicketTag = lastTag === 'W';
+    const wasLegal = !lastTag.includes('wd') && !lastTag.includes('nb');
+    const totalSub = isWicketTag ? 0 : parseInt(lastTag, 10) || 0;
+    const subWicket = isWicketTag ? 1 : 0;
 
-        const totalSub = (lastDelivery.batter_runs || 0) + (lastDelivery.extra_runs || 0);
-        const subWicket = lastDelivery.is_wicket ? 1 : 0;
-        const wasLegal =
-          lastDelivery.extra_type !== 'wide' && lastDelivery.extra_type !== 'no_ball';
+    const prevBalls = oversToBalls(activeCard.overs, bpo);
+    const restoredBalls = wasLegal ? Math.max(0, prevBalls - 1) : prevBalls;
+    const restoredOvers = ballsToOvers(restoredBalls, bpo);
 
-        const prevBalls = oversToBalls(scorecard.overs, ballsPerOver);
-        const restoredBalls = wasLegal ? Math.max(0, prevBalls - 1) : prevBalls;
-        const restoredOvers = ballsToOvers(restoredBalls, ballsPerOver);
+    const updatedScorecard: ScorecardSummary = {
+      ...activeCard,
+      runs: Math.max(0, activeCard.runs - totalSub),
+      wickets: Math.max(0, activeCard.wickets - subWicket),
+      overs: restoredOvers,
+      target_runs: activeCard.current_innings === 1 ? null : activeCard.target_runs,
+      recent_balls: newRecent.join(','),
+    };
 
-        const updatedScorecard: ScorecardSummary = {
-          ...scorecard,
-          runs: Math.max(0, scorecard.runs - totalSub),
-          wickets: Math.max(0, scorecard.wickets - subWicket),
-          overs: restoredOvers,
-          target_runs: scorecard.current_innings === 1 ? null : scorecard.target_runs,
-          recent_balls: newRecent.join(','),
-        };
-        setScorecard(updatedScorecard);
-        await supabase.from('scorecards').upsert(updatedScorecard);
+    const wasCompleted = activeMatch.status === 'completed';
 
-        // If match was just marked completed on that ball, reopen to live
-        if (match?.status === 'completed') {
-          await updateMatchRecord({
-            status: 'live',
-            winner_team_id: null,
-            win_margin: null,
-            status_note: null,
-          });
-        }
-      }
-    } catch (err) {
-      console.error('Error undoing ball:', err);
-    } finally {
-      setSubmitting(false);
+    liveStateRef.current = {
+      match: wasCompleted
+        ? { ...activeMatch, status: 'live', winner_team_id: undefined, win_margin: undefined }
+        : activeMatch,
+      scorecard: updatedScorecard,
+      recentBalls: newRecent,
+    };
+
+    setRecentBalls(newRecent);
+    setScorecard(updatedScorecard);
+    if (wasCompleted) {
+      setMatch((prev) =>
+        prev
+          ? { ...prev, status: 'live', winner_team_id: undefined, win_margin: undefined }
+          : null
+      );
     }
+
+    setPendingSyncCount((c) => c + 1);
+    syncQueueRef.current = syncQueueRef.current
+      .then(async () => {
+        try {
+          const { data: lastDelivery } = await supabase
+            .from('deliveries')
+            .select('id')
+            .eq('match_id', matchId)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          await Promise.all([
+            lastDelivery ? supabase.from('deliveries').delete().eq('id', lastDelivery.id) : Promise.resolve(),
+            supabase.from('scorecards').upsert(updatedScorecard),
+            wasCompleted
+              ? updateMatchRecord({
+                  status: 'live',
+                  winner_team_id: null,
+                  win_margin: null,
+                  status_note: null,
+                })
+              : Promise.resolve(),
+          ]);
+        } catch (err) {
+          console.error('Error undoing ball:', err);
+        } finally {
+          setPendingSyncCount((c) => Math.max(0, c - 1));
+        }
+      });
   };
 
   // Confirm Toss & Start Match
@@ -1063,6 +1169,11 @@ export default function ScorerPage() {
         </Link>
 
         <div className="flex items-center gap-2">
+          {pendingSyncCount > 0 && (
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full font-bold bg-amber-50 border border-amber-200 text-amber-700 animate-pulse">
+              Syncing...
+            </span>
+          )}
           <span className="text-xs px-3 py-1 rounded-full font-bold bg-white border border-blue-200 text-blue-900">
             {match?.match_number ? `Match #${match.match_number} • ` : ''}{totalOvers} Overs ({ballsPerOver}b/ov) • Max {maxWickets} Wickets
           </span>
@@ -1615,6 +1726,82 @@ export default function ScorerPage() {
         lockedReason={lockedReason}
         canUndo={recentBalls.length > 0 && !isMatchPaused && !isMatchSuspended}
       />
+
+      {/* Registered Batting Order Reference (Matches Registration Order) */}
+      {(teamAPlayers.length > 0 || teamBPlayers.length > 0) && (() => {
+        const battingPlayers =
+          scorecard?.batting_team_id === teamA?.id ? teamAPlayers : teamBPlayers;
+        const bowlingPlayers =
+          scorecard?.batting_team_id === teamA?.id ? teamBPlayers : teamAPlayers;
+        const currentWkts = scorecard?.wickets ?? 0;
+
+        return (
+          <div className="bg-white border border-blue-100 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2 border-b border-blue-50 pb-2.5">
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-blue-950 flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-blue-600" />
+                <span>Registered Batting Order</span>
+              </h4>
+              <span className="text-[11px] text-slate-500 font-medium">
+                {battingTeam?.name || 'Batting'} Lineup
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Currently Batting Team Lineup */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-blue-700 block">
+                  🏏 {battingTeam?.name || 'Batting Team'} (Batting Order)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {battingPlayers.map((p, i) => {
+                    const isOut = i < currentWkts;
+                    const isCrease = !isMatchCompleted && (i === currentWkts || i === currentWkts + 1);
+                    return (
+                      <span
+                        key={p.id}
+                        className={`inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border font-semibold ${
+                          isCrease
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold'
+                            : isOut
+                            ? 'bg-slate-50 border-slate-200 text-slate-400 line-through'
+                            : 'bg-blue-50/50 border-blue-100 text-blue-950'
+                        }`}
+                      >
+                        <span className="font-mono text-[10px] text-blue-600 font-bold">
+                          #{p.jersey_number || i + 1}
+                        </span>
+                        <span>{p.name}</span>
+                        {isCrease && <span className="text-[9px] text-emerald-600 font-black">•</span>}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bowling Team Lineup */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-slate-600 block">
+                  ⚾ {bowlingTeam?.name || 'Bowling Team'} (Batting Order)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {bowlingPlayers.map((p, i) => (
+                    <span
+                      key={p.id}
+                      className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-700 font-medium"
+                    >
+                      <span className="font-mono text-[10px] text-slate-500 font-bold">
+                        #{p.jersey_number || i + 1}
+                      </span>
+                      <span>{p.name}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
         </>
       )}
 

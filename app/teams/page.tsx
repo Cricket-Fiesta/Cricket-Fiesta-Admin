@@ -67,6 +67,9 @@ export default function TeamsPage() {
         }
         grouped[p.team_id].push(p);
       });
+      Object.keys(grouped).forEach((tid) => {
+        grouped[tid].sort((a, b) => (a.jersey_number ?? 999) - (b.jersey_number ?? 999));
+      });
       setPlayersByTeam(grouped);
     }
 

@@ -69,15 +69,24 @@ export default function ScorerPage() {
 
   const syncQueueRef = React.useRef<Promise<void>>(Promise.resolve());
   const unsupportedColsRef = React.useRef<Set<string>>(new Set());
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const undoStackRef = React.useRef<
+    {
+      scorecard: ScorecardSummary;
+      recentBalls: string[];
+      dismissedIds: string[];
+    }[]
+  >([]);
   const liveStateRef = React.useRef<{
     match: Match | null;
     scorecard: ScorecardSummary | null;
     recentBalls: string[];
-  }>({ match: null, scorecard: null, recentBalls: [] });
+    dismissedIds: string[];
+  }>({ match: null, scorecard: null, recentBalls: [], dismissedIds: [] });
 
   React.useEffect(() => {
-    liveStateRef.current = { match, scorecard, recentBalls };
-  }, [match, scorecard, recentBalls]);
+    liveStateRef.current = { match, scorecard, recentBalls, dismissedIds };
+  }, [match, scorecard, recentBalls, dismissedIds]);
 
   // Modals
   const [showPauseModal, setShowPauseModal] = useState(false);
@@ -215,7 +224,7 @@ export default function ScorerPage() {
           setTossDecision(matchData.elected_to as 'bat' | 'bowl');
         }
 
-        const [tA, tB, sc, inn1, pARes, pBRes] = await Promise.all([
+        const [tA, tB, sc, inn1, pARes, pBRes, delsRes] = await Promise.all([
           supabase.from('teams').select('*').eq('id', matchData.team_a_id).single(),
           supabase.from('teams').select('*').eq('id', matchData.team_b_id).single(),
           supabase.from('scorecards').select('*').eq('match_id', matchId).maybeSingle(),
@@ -227,15 +236,19 @@ export default function ScorerPage() {
             .maybeSingle(),
           supabase.from('players').select('*').eq('team_id', matchData.team_a_id).order('created_at', { ascending: true }),
           supabase.from('players').select('*').eq('team_id', matchData.team_b_id).order('created_at', { ascending: true }),
+          supabase.from('deliveries').select('*').eq('match_id', matchId).order('created_at', { ascending: true }),
         ]);
 
         const sortByBattingOrder = (list: Player[]) =>
           [...list].sort((a, b) => (a.jersey_number ?? 999) - (b.jersey_number ?? 999));
 
+        const sortedA = pARes.data ? sortByBattingOrder(pARes.data) : [];
+        const sortedB = pBRes.data ? sortByBattingOrder(pBRes.data) : [];
+
         if (tA.data) setTeamA(tA.data);
         if (tB.data) setTeamB(tB.data);
-        if (pARes.data) setTeamAPlayers(sortByBattingOrder(pARes.data));
-        if (pBRes.data) setTeamBPlayers(sortByBattingOrder(pBRes.data));
+        setTeamAPlayers(sortedA);
+        setTeamBPlayers(sortedB);
 
         if (inn1.data) {
           const innTeam =
@@ -249,7 +262,28 @@ export default function ScorerPage() {
         }
 
         if (sc.data) {
-          setScorecard(sc.data);
+          const matchBpo = getMatchBallsPerOver(matchData);
+          const inn1Balls = inn1.data?.total_overs_bowled
+            ? oversToBalls(Number(inn1.data.total_overs_bowled), matchBpo)
+            : 0;
+          const allDels = delsRes.data || [];
+          const currentInningsDels =
+            sc.data.current_innings === 2 ? allDels.slice(inn1Balls) : allDels;
+
+          const outList = currentInningsDels
+            .filter((d: any) => d.is_wicket && d.dismissed_player_id)
+            .map((d: any) => d.dismissed_player_id as string);
+          setDismissedIds(outList);
+
+          const activePlayers = sc.data.batting_team_id === matchData.team_a_id ? sortedA : sortedB;
+          const unout = activePlayers.filter((p) => !outList.includes(p.id));
+          const resolvedCard: ScorecardSummary = {
+            ...sc.data,
+            striker_id: sc.data.striker_id || unout[0]?.id,
+            non_striker_id: sc.data.non_striker_id || unout[1]?.id,
+          };
+
+          setScorecard(resolvedCard);
           if (sc.data.target_runs) {
             setEditTarget(String(sc.data.target_runs));
           }
@@ -257,41 +291,26 @@ export default function ScorerPage() {
             ? sc.data.recent_balls.split(',').filter(Boolean)
             : [];
 
-          const matchBpo = getMatchBallsPerOver(matchData);
           // Self-heal: If recent_balls was truncated by the old 12-ball cap, recover full delivery history
           const expectedBalls = oversToBalls(sc.data.overs, matchBpo);
-          if (loadedBalls.length < expectedBalls) {
+          if (loadedBalls.length < expectedBalls && allDels.length > 0) {
             try {
-              const { data: allDels } = await supabase
-                .from('deliveries')
-                .select('*')
-                .eq('match_id', matchId)
-                .order('created_at', { ascending: true });
+              if (currentInningsDels.length > loadedBalls.length) {
+                const reconstructed = currentInningsDels.map((del) => {
+                  const totalRuns = (del.batter_runs || 0) + (del.extra_runs || 0);
+                  if (del.is_wicket) return 'W';
+                  if (del.extra_type === 'wide') return `${del.extra_runs || 1}wd`;
+                  if (del.extra_type === 'no_ball') return `${del.extra_runs || 1}nb`;
+                  if (del.extra_type === 'bye') return `${del.extra_runs || 1}b`;
+                  if (del.extra_type === 'leg_bye') return `${del.extra_runs || 1}lb`;
+                  return totalRuns.toString();
+                });
 
-              if (allDels && allDels.length > 0) {
-                const inn1Balls = inn1.data?.total_overs_bowled
-                  ? oversToBalls(Number(inn1.data.total_overs_bowled), matchBpo)
-                  : 0;
-                const currentInningsDels =
-                  sc.data.current_innings === 2 ? allDels.slice(inn1Balls) : allDels;
-
-                if (currentInningsDels.length > loadedBalls.length) {
-                  const reconstructed = currentInningsDels.map((del) => {
-                    const totalRuns = (del.batter_runs || 0) + (del.extra_runs || 0);
-                    if (del.is_wicket) return 'W';
-                    if (del.extra_type === 'wide') return `${del.extra_runs || 1}wd`;
-                    if (del.extra_type === 'no_ball') return `${del.extra_runs || 1}nb`;
-                    if (del.extra_type === 'bye') return `${del.extra_runs || 1}b`;
-                    if (del.extra_type === 'leg_bye') return `${del.extra_runs || 1}lb`;
-                    return totalRuns.toString();
-                  });
-
-                  loadedBalls = reconstructed;
-                  await supabase
-                    .from('scorecards')
-                    .update({ recent_balls: reconstructed.join(',') })
-                    .eq('match_id', matchId);
-                }
+                loadedBalls = reconstructed;
+                await supabase
+                  .from('scorecards')
+                  .update({ recent_balls: reconstructed.join(',') })
+                  .eq('match_id', matchId);
               }
             } catch (healErr) {
               console.warn('Delivery timeline heal notice:', healErr);
@@ -337,6 +356,18 @@ export default function ScorerPage() {
 
   const battingTeam = scorecard?.batting_team_id === teamA?.id ? teamA : teamB;
   const bowlingTeam = scorecard?.batting_team_id === teamA?.id ? teamB : teamA;
+  const currentBattingPlayers =
+    scorecard?.batting_team_id === teamA?.id ? teamAPlayers : teamBPlayers;
+
+  const activeStriker =
+    currentBattingPlayers.find((p) => p.id === scorecard?.striker_id) ||
+    currentBattingPlayers.filter((p) => !dismissedIds.includes(p.id))[0] ||
+    null;
+  const activeNonStriker =
+    currentBattingPlayers.find((p) => p.id === scorecard?.non_striker_id) ||
+    currentBattingPlayers
+      .filter((p) => !dismissedIds.includes(p.id) && p.id !== activeStriker?.id)[0] ||
+    null;
 
   const currentBallsBowled = scorecard ? oversToBalls(scorecard.overs, ballsPerOver) : 0;
   const isInnings1Complete =
@@ -377,6 +408,27 @@ export default function ScorerPage() {
     lockedReason = `1st Innings Completed! Target is ${(scorecard?.runs ?? 0) + 1} runs. Click "Start 2nd Innings" below to switch teams.`;
   }
 
+  // Swap striker & non-striker manually in 1 tap
+  const handleSwapStrike = () => {
+    const snap = liveStateRef.current;
+    if (!snap.scorecard || !snap.match || isMatchCompleted) return;
+    const sc = snap.scorecard;
+    const swappedCard: ScorecardSummary = {
+      ...sc,
+      striker_id: sc.non_striker_id,
+      striker_runs: sc.non_striker_runs,
+      striker_balls: sc.non_striker_balls,
+      non_striker_id: sc.striker_id,
+      non_striker_runs: sc.striker_runs,
+      non_striker_balls: sc.striker_balls,
+    };
+    liveStateRef.current = { ...snap, scorecard: swappedCard };
+    setScorecard(swappedCard);
+    syncQueueRef.current = syncQueueRef.current.then(async () => {
+      await supabase.from('scorecards').upsert(swappedCard);
+    });
+  };
+
   // Record a ball with 0ms instant UI update + ordered background Supabase sync queue
   const handleScoreBall = (payload: {
     batterRuns: number;
@@ -384,6 +436,7 @@ export default function ScorerPage() {
     extraType: 'wide' | 'no_ball' | 'bye' | 'leg_bye' | null;
     isWicket: boolean;
     wicketType?: string;
+    dismissedEnd?: 'striker' | 'non_striker';
   }) => {
     const snap = liveStateRef.current;
     const activeCard = snap.scorecard;
@@ -407,6 +460,13 @@ export default function ScorerPage() {
     }
 
     setStatusFeedback(null);
+
+    // Push snapshot for 0ms exact Undo
+    undoStackRef.current.push({
+      scorecard: activeCard,
+      recentBalls: snap.recentBalls,
+      dismissedIds: snap.dismissedIds,
+    });
 
     const runsAdded = payload.batterRuns + payload.extraRuns;
     const isLegalBall = payload.extraType !== 'wide' && payload.extraType !== 'no_ball';
@@ -432,14 +492,77 @@ export default function ScorerPage() {
       setEditTarget(String(newTarget));
     }
 
+    // Resolve current 2 batters & next batter in batting order
+    const batList = activeCard.batting_team_id === teamA?.id ? teamAPlayers : teamBPlayers;
+    const unoutNow = batList.filter((p) => !snap.dismissedIds.includes(p.id));
+    let nextStrikerId = activeCard.striker_id || unoutNow[0]?.id;
+    let nextNonStrikerId =
+      activeCard.non_striker_id ||
+      unoutNow.find((p) => p.id !== nextStrikerId)?.id;
+    let nextStrikerRuns = activeCard.striker_runs + payload.batterRuns;
+    let nextStrikerBalls = activeCard.striker_balls + (isLegalBall ? 1 : 0);
+    let nextNonStrikerRuns = activeCard.non_striker_runs ?? 0;
+    let nextNonStrikerBalls = activeCard.non_striker_balls ?? 0;
+
+    const deliveryBatterId = nextStrikerId;
+    const deliveryNonStrikerId = nextNonStrikerId;
+    let dismissedPlayerId: string | null = null;
+    let updatedDismissed = snap.dismissedIds;
+
+    const overEnded = isLegalBall && newTotalBalls % bpo === 0;
+
+    if (payload.isWicket) {
+      const nonStrikerOut = payload.dismissedEnd === 'non_striker' && Boolean(nextNonStrikerId);
+      dismissedPlayerId = (nonStrikerOut ? nextNonStrikerId : nextStrikerId) || null;
+      if (dismissedPlayerId && !updatedDismissed.includes(dismissedPlayerId)) {
+        updatedDismissed = [...updatedDismissed, dismissedPlayerId];
+      }
+
+      const survivorId = nonStrikerOut ? nextStrikerId : nextNonStrikerId;
+      const incoming = batList.find(
+        (p) => p.id !== survivorId && !updatedDismissed.includes(p.id)
+      );
+
+      if (nonStrikerOut) {
+        nextNonStrikerId = incoming?.id;
+        nextNonStrikerRuns = 0;
+        nextNonStrikerBalls = 0;
+      } else {
+        nextStrikerId = incoming?.id;
+        nextStrikerRuns = 0;
+        nextStrikerBalls = 0;
+      }
+
+      if (overEnded) {
+        [nextStrikerId, nextNonStrikerId] = [nextNonStrikerId, nextStrikerId];
+        [nextStrikerRuns, nextNonStrikerRuns] = [nextNonStrikerRuns, nextStrikerRuns];
+        [nextStrikerBalls, nextNonStrikerBalls] = [nextStrikerBalls, nextStrikerBalls];
+      }
+    } else {
+      const crossingRuns =
+        payload.extraType === 'bye' || payload.extraType === 'leg_bye'
+          ? runsAdded
+          : payload.batterRuns;
+      const runsOdd = crossingRuns % 2 === 1;
+      if (runsOdd !== overEnded) {
+        [nextStrikerId, nextNonStrikerId] = [nextNonStrikerId, nextStrikerId];
+        [nextStrikerRuns, nextNonStrikerRuns] = [nextNonStrikerRuns, nextStrikerRuns];
+        [nextStrikerBalls, nextNonStrikerBalls] = [nextStrikerBalls, nextStrikerBalls];
+      }
+    }
+
     const updatedScorecard: ScorecardSummary = {
       ...activeCard,
       runs: newRuns,
       wickets: newWickets,
       overs: newOvers,
       target_runs: newTarget,
-      striker_runs: activeCard.striker_runs + payload.batterRuns,
-      striker_balls: activeCard.striker_balls + (isLegalBall ? 1 : 0),
+      striker_id: nextStrikerId,
+      striker_runs: nextStrikerRuns,
+      striker_balls: nextStrikerBalls,
+      non_striker_id: nextNonStrikerId,
+      non_striker_runs: nextNonStrikerRuns,
+      non_striker_balls: nextNonStrikerBalls,
       recent_balls: updatedRecent.join(','),
     };
 
@@ -448,7 +571,9 @@ export default function ScorerPage() {
       match: activeMatch,
       scorecard: updatedScorecard,
       recentBalls: updatedRecent,
+      dismissedIds: updatedDismissed,
     };
+    setDismissedIds(updatedDismissed);
     setRecentBalls(updatedRecent);
     setScorecard(updatedScorecard);
 
@@ -527,11 +652,14 @@ export default function ScorerPage() {
                 match_id: matchId,
                 over_number: currentOverIndex,
                 ball_number: ballInOver,
+                batter_id: deliveryBatterId || null,
+                non_striker_id: deliveryNonStrikerId || null,
                 batter_runs: payload.batterRuns,
                 extra_runs: payload.extraRuns,
                 extra_type: payload.extraType,
                 is_wicket: payload.isWicket,
                 wicket_type: payload.wicketType || null,
+                dismissed_player_id: dismissedPlayerId,
               },
             ]),
             supabase.from('scorecards').upsert(updatedScorecard),
@@ -677,7 +805,10 @@ export default function ScorerPage() {
         },
       ]);
 
-      // Swap teams & reset for 2nd Innings
+      // Swap teams & reset for 2nd Innings with 2nd batting team's #1 & #2 openers
+      const inn2Players =
+        scorecard.bowling_team_id === teamA?.id ? teamAPlayers : teamBPlayers;
+
       const secondInningsCard: ScorecardSummary = {
         ...scorecard,
         current_innings: 2,
@@ -687,8 +818,10 @@ export default function ScorerPage() {
         wickets: 0,
         overs: 0.0,
         target_runs: target,
+        striker_id: inn2Players[0]?.id,
         striker_runs: 0,
         striker_balls: 0,
+        non_striker_id: inn2Players[1]?.id,
         non_striker_runs: 0,
         non_striker_balls: 0,
         bowler_overs: 0.0,
@@ -698,6 +831,8 @@ export default function ScorerPage() {
         recent_balls: '',
       };
 
+      undoStackRef.current = [];
+      setDismissedIds([]);
       setScorecard(secondInningsCard);
       setRecentBalls([]);
       setEditTarget(String(target));
@@ -727,26 +862,38 @@ export default function ScorerPage() {
     const activeCard = snap.scorecard;
     const activeMatch = snap.match;
     const bpo = getMatchBallsPerOver(activeMatch);
-    const lastTag = snap.recentBalls[snap.recentBalls.length - 1];
-    const newRecent = snap.recentBalls.slice(0, -1);
+    const popped = undoStackRef.current.pop();
 
-    const isWicketTag = lastTag === 'W';
-    const wasLegal = !lastTag.includes('wd') && !lastTag.includes('nb');
-    const totalSub = isWicketTag ? 0 : parseInt(lastTag, 10) || 0;
-    const subWicket = isWicketTag ? 1 : 0;
+    let newRecent: string[];
+    let updatedDismissed: string[];
+    let updatedScorecard: ScorecardSummary;
 
-    const prevBalls = oversToBalls(activeCard.overs, bpo);
-    const restoredBalls = wasLegal ? Math.max(0, prevBalls - 1) : prevBalls;
-    const restoredOvers = ballsToOvers(restoredBalls, bpo);
+    if (popped) {
+      newRecent = popped.recentBalls;
+      updatedDismissed = popped.dismissedIds;
+      updatedScorecard = popped.scorecard;
+    } else {
+      const lastTag = snap.recentBalls[snap.recentBalls.length - 1];
+      newRecent = snap.recentBalls.slice(0, -1);
+      const isWicketTag = lastTag === 'W';
+      const wasLegal = !lastTag.includes('wd') && !lastTag.includes('nb');
+      const totalSub = isWicketTag ? 0 : parseInt(lastTag, 10) || 0;
+      const subWicket = isWicketTag ? 1 : 0;
 
-    const updatedScorecard: ScorecardSummary = {
-      ...activeCard,
-      runs: Math.max(0, activeCard.runs - totalSub),
-      wickets: Math.max(0, activeCard.wickets - subWicket),
-      overs: restoredOvers,
-      target_runs: activeCard.current_innings === 1 ? null : activeCard.target_runs,
-      recent_balls: newRecent.join(','),
-    };
+      const prevBalls = oversToBalls(activeCard.overs, bpo);
+      const restoredBalls = wasLegal ? Math.max(0, prevBalls - 1) : prevBalls;
+      const restoredOvers = ballsToOvers(restoredBalls, bpo);
+
+      updatedDismissed = isWicketTag ? snap.dismissedIds.slice(0, -1) : snap.dismissedIds;
+      updatedScorecard = {
+        ...activeCard,
+        runs: Math.max(0, activeCard.runs - totalSub),
+        wickets: Math.max(0, activeCard.wickets - subWicket),
+        overs: restoredOvers,
+        target_runs: activeCard.current_innings === 1 ? null : activeCard.target_runs,
+        recent_balls: newRecent.join(','),
+      };
+    }
 
     const wasCompleted = activeMatch.status === 'completed';
 
@@ -756,8 +903,10 @@ export default function ScorerPage() {
         : activeMatch,
       scorecard: updatedScorecard,
       recentBalls: newRecent,
+      dismissedIds: updatedDismissed,
     };
 
+    setDismissedIds(updatedDismissed);
     setRecentBalls(newRecent);
     setScorecard(updatedScorecard);
     if (wasCompleted) {
@@ -820,6 +969,7 @@ export default function ScorerPage() {
         status_note: null,
       });
 
+      const firstBatPlayers = firstBatting.id === teamA?.id ? teamAPlayers : teamBPlayers;
       const initialScore: ScorecardSummary = {
         match_id: matchId,
         current_innings: 1,
@@ -829,8 +979,10 @@ export default function ScorerPage() {
         wickets: 0,
         overs: 0.0,
         target_runs: null,
+        striker_id: firstBatPlayers[0]?.id,
         striker_runs: 0,
         striker_balls: 0,
+        non_striker_id: firstBatPlayers[1]?.id,
         non_striker_runs: 0,
         non_striker_balls: 0,
         bowler_overs: 0.0,
@@ -840,6 +992,8 @@ export default function ScorerPage() {
         recent_balls: '',
       };
 
+      undoStackRef.current = [];
+      setDismissedIds([]);
       await supabase.from('scorecards').upsert(initialScore);
 
       setScorecard(initialScore);

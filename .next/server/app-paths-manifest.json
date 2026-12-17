@@ -1,5 +1,5 @@
 {
   "/scorer/[matchId]/page": "app/scorer/[matchId]/page.js",
-  "/matches/schedule/page": "app/matches/schedule/page.js",
-  "/matches/page": "app/matches/page.js"
+  "/matches/page": "app/matches/page.js",
+  "/matches/schedule/page": "app/matches/schedule/page.js"
 }

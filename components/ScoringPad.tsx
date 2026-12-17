@@ -10,11 +10,14 @@ interface ScoringPadProps {
     extraType: 'wide' | 'no_ball' | 'bye' | 'leg_bye' | null;
     isWicket: boolean;
     wicketType?: string;
+    dismissedEnd?: 'striker' | 'non_striker';
   }) => void;
   onUndo: () => void;
   isSubmitting?: boolean;
   lockedReason?: string | null;
   canUndo?: boolean;
+  strikerName?: string;
+  nonStrikerName?: string;
 }
 
 export default function ScoringPad({
@@ -23,9 +26,12 @@ export default function ScoringPad({
   isSubmitting,
   lockedReason,
   canUndo = true,
+  strikerName,
+  nonStrikerName,
 }: ScoringPadProps) {
   const [showWicketModal, setShowWicketModal] = useState(false);
   const [wicketType, setWicketType] = useState('Caught');
+  const [dismissedEnd, setDismissedEnd] = useState<'striker' | 'non_striker'>('striker');
 
   const isDisabled = Boolean(isSubmitting || lockedReason);
 
@@ -57,8 +63,10 @@ export default function ScoringPad({
       extraType: null,
       isWicket: true,
       wicketType,
+      dismissedEnd,
     });
     setShowWicketModal(false);
+    setDismissedEnd('striker');
   };
 
   return (
@@ -153,7 +161,10 @@ export default function ScoringPad({
         <button
           type="button"
           disabled={isDisabled}
-          onClick={() => setShowWicketModal(true)}
+          onClick={() => {
+            setDismissedEnd('striker');
+            setShowWicketModal(true);
+          }}
           className="col-span-2 md:col-span-1 py-3 px-2 bg-blue-950 hover:bg-blue-900 text-white rounded-xl font-bold text-sm shadow-md transition flex items-center justify-center gap-1"
         >
           <AlertCircle className="w-4 h-4" />
@@ -169,6 +180,37 @@ export default function ScoringPad({
               <AlertCircle className="w-5 h-5 text-blue-700" />
               Dismissal Details
             </h4>
+            {(strikerName || nonStrikerName) && (
+              <div className="space-y-2">
+                <label className="text-xs text-slate-600 font-semibold block">
+                  Which batter got out?
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDismissedEnd('striker')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold truncate transition ${
+                      dismissedEnd === 'striker'
+                        ? 'bg-red-600 text-white border-red-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    🏏 {strikerName || 'Striker'} *
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedEnd('non_striker')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold truncate transition ${
+                      dismissedEnd === 'non_striker'
+                        ? 'bg-red-600 text-white border-red-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {nonStrikerName || 'Non-Striker'}
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="space-y-2">
               <label className="text-xs text-slate-600 font-semibold">
                 How was the batter dismissed?
